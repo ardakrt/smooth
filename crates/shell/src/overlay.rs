@@ -9,7 +9,7 @@ use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{BarAlign, Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -105,8 +105,8 @@ pub struct Shown {
     pub tip: Option<Panel>,
     /// The colour preview outlives hover and the bar itself.
     pub picker: Option<Panel>,
-    /// An island under the pointer while it is being dragged, and the pointer's place.
-    pub held: Option<(Island, f32)>,
+    /// The screen, island and pointer position for a drag in progress.
+    pub held: Option<(isize, Island, f32)>,
     pub cargo: Option<Cargo>,
 }
 
@@ -289,14 +289,15 @@ impl Overlay {
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
         let grown = panel.as_ref().and_then(|p| Some((grows_from(&p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
-        if self.alone {
+        if self.alone && st.cfg.bar.align == BarAlign::Center {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
             }
         }
-        if let Some((i, x)) = shown.held {
+        let held_here = shown.held.filter(|h| h.0 == self.m.id);
+        if let Some((_, i, x)) = held_here {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
-                p.1.x = x - p.1.w / 2.0;
+                p.1.x = (x - p.1.w / 2.0).clamp(0.0, (self.ctx.w - p.1.w).max(0.0));
             }
         }
         let bottom = st.cfg.bar.edge == Edge::Bottom;
@@ -312,7 +313,7 @@ impl Overlay {
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
-                    let held = shown.held.is_some_and(|h| h.0 == *i);
+                    let held = held_here.is_some_and(|h| h.1 == *i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     // Growing swings a little, going back does not.
                     let spring = match panel {
@@ -506,7 +507,7 @@ impl Overlay {
     fn mask(&mut self, st: &State) {
         let k = self.scale;
         let mut v: Vec<_> = vec![];
-        if self.side != Side::Here && !self.kept_off {
+        if self.side != Side::Here && !self.kept_off && !self.bar.is_empty() {
             // A thread at the edge brings the bar back.
             let strip = (2.0 * k).round().max(2.0) as i32;
             let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };

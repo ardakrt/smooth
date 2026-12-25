@@ -142,7 +142,30 @@ pub struct SystemLook {
     pub transparency: bool,
     pub animations: bool,
     pub h24: bool,
-    pub polish: bool,
+    pub language: smooth_core::config::Lang,
+}
+/// Prefer a supported Windows display language, then try the regional format.
+fn system_language(ui: u16, locale: &str) -> smooth_core::config::Lang {
+    use smooth_core::config::Lang;
+    match ui & 0x3ff {
+        0x15 => Lang::Pl,
+        0x1f => Lang::Tr,
+        _ => match locale.split('-').next() {
+            Some(s) if s.eq_ignore_ascii_case("pl") => Lang::Pl,
+            Some(s) if s.eq_ignore_ascii_case("tr") => Lang::Tr,
+            _ => Lang::En,
+        },
+    }
+}
+
+#[test]
+fn language_from_windows() {
+    use smooth_core::config::Lang;
+    assert_eq!(system_language(0x041f, "en-US"), Lang::Tr);
+    assert_eq!(system_language(0x0409, "tr-TR"), Lang::Tr);
+    assert_eq!(system_language(0x0415, "tr-TR"), Lang::Pl);
+    assert_eq!(system_language(0x0409, "pl-PL"), Lang::Pl);
+    assert_eq!(system_language(0x0409, "de-DE"), Lang::En);
 }
 pub fn system_look() -> SystemLook {
     const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -157,7 +180,7 @@ pub fn system_look() -> SystemLook {
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
-            polish: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x15 || text(&lang).starts_with("pl"),
+            language: system_language(windows::Win32::Globalization::GetUserDefaultUILanguage(), &text(&lang)),
         }
     }
 }

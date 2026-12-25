@@ -5,11 +5,12 @@ pub fn fold(c: char) -> char {
         'ą' | 'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
         'ć' | 'ç' | 'č' => 'c',
         'ę' | 'é' | 'è' | 'ê' | 'ë' | 'ě' => 'e',
-        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ğ' => 'g',
+        'ı' | 'í' | 'ì' | 'î' | 'ï' => 'i',
         'ł' => 'l',
         'ń' | 'ñ' | 'ň' => 'n',
         'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o',
-        'ś' | 'š' | 'ß' => 's',
+        'ş' | 'ś' | 'š' | 'ß' => 's',
         'ú' | 'ù' | 'û' | 'ü' | 'ů' => 'u',
         'ź' | 'ż' | 'ž' => 'z',
         'ý' | 'ÿ' => 'y',
@@ -112,7 +113,7 @@ pub fn as_url(q: &str) -> Option<String> {
     }
     let host = q.split('/').next()?;
     let tld = host.rsplit('.').next()?;
-    let known = ["com", "org", "net", "io", "dev", "pl", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
+    let known = ["com", "org", "net", "io", "dev", "pl", "tr", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
     (host.contains('.') && !host.starts_with('.') && known.contains(&tld)).then(|| format!("https://{q}"))
 }
 
@@ -134,6 +135,14 @@ mod tests {
         assert_eq!(best("qqq", &apps), None);
         assert_eq!(best("", &apps), None);
         assert!(score("steam", "Steam") > score("steam", "Steam Support Center"));
+    }
+    #[test]
+    fn turkish_search() {
+        for (q, name) in [("ag", "Ağ"), ("isik", "Işık"), ("GOREV CUBUGU", "Görev çubuğu"), ("İŞLEMCİ", "İşlemci")] {
+            assert_eq!(score(q, name), score(name, name));
+            assert!(score(q, name).is_some());
+        }
+        assert_eq!(as_url("example.com.tr").as_deref(), Some("https://example.com.tr"));
     }
     #[test]
     fn urls_and_shortcuts() {

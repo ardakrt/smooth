@@ -10,28 +10,90 @@ pub struct Entry {
 }
 
 const DAYS: [&[&str]; 7] = [
-    &["monday", "mon", "poniedziałek", "poniedzialek", "pon"],
-    &["tuesday", "tue", "wtorek", "wt"],
-    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr"],
-    &["thursday", "thu", "czwartek", "czw"],
-    &["friday", "fri", "piątek", "piatek", "pt"],
-    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob"],
-    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd"],
+    &["monday", "mon", "poniedziałek", "poniedzialek", "pon", "pazartesi"],
+    &["tuesday", "tue", "wtorek", "wt", "salı", "sali"],
+    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr", "çarşamba", "carsamba"],
+    &["thursday", "thu", "czwartek", "czw", "perşembe", "persembe"],
+    &["friday", "fri", "piątek", "piatek", "pt", "cuma"],
+    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob", "cumartesi"],
+    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd", "pazar"],
 ];
 
-fn time(tok: &str) -> Option<i64> {
-    let t = tok.to_lowercase();
+fn fold_tr(s: &str) -> String {
+    s.trim_matches([',', ';']).replace('İ', "i").to_lowercase()
+}
+
+fn weekday_of(low: &str) -> Option<usize> {
+    if matches!(low, "sat" | "sun") && crate::i18n::turkish() {
+        return None;
+    }
+    DAYS.iter().position(|n| n.contains(&low))
+}
+
+fn is_unit(tok: Option<&&str>) -> bool {
+    tok.is_some_and(|s| matches!(fold_tr(s).as_str(), "sa" | "saat" | "dk" | "dakika" | "sn" | "saniye"))
+}
+
+fn is_kadar(tok: Option<&&str>) -> bool {
+    tok.is_some_and(|s| fold_tr(s) == "kadar")
+}
+
+fn is_number(s: &str) -> bool {
+    s.chars().any(|c| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+}
+
+fn half_hour(tok: &str, next: Option<&&str>, next2: Option<&&str>, after_saat: bool) -> Option<i64> {
+    let h = tok.parse::<i64>().ok().filter(|h| (0..24).contains(h))?;
+    let ok = match fold_tr(next?).as_str() {
+        "buçukta" | "bucukta" => true,
+        "buçuğa" | "bucuga" => after_saat || is_kadar(next2),
+        "buçuktan" | "bucuktan" => after_saat,
+        "buçuk" | "bucuk" => after_saat && !is_unit(next2),
+        _ => false,
+    };
+    ok.then_some(h * 60 + 30)
+}
+
+fn apply_tr_pm(words: &mut Vec<&str>, mut m: i64) -> i64 {
+    let pm = if words.last().is_some_and(|w| matches!(fold_tr(w).as_str(), "akşam" | "aksam")) {
+        words.pop();
+        true
+    } else if words.len() >= 2 && matches!(fold_tr(words[words.len() - 2]).as_str(), "öğleden" | "ogleden") && fold_tr(words[words.len() - 1]) == "sonra" {
+        words.pop();
+        words.pop();
+        true
+    } else {
+        false
+    };
+    if pm && (1..=11).contains(&(m / 60)) {
+        m += 12 * 60;
+    }
+    m
+}
+
+fn time(tok: &str, after_saat: bool, before_kadar: bool) -> Option<i64> {
+    // Turkish clock suffixes: 15:30’da, 17:00'ye, 3'te.
+    let (t, suffix) = match tok.split_once(['\'', '’']) {
+        Some((t, end)) if !end.is_empty() && end.chars().all(char::is_alphabetic) => (t, Some(end)),
+        _ => (tok, None),
+    };
     let (body, pm) = if let Some(b) = t.strip_suffix("pm") {
-        (b.to_string(), Some(true))
+        (b, Some(true))
     } else if let Some(b) = t.strip_suffix("am") {
-        (b.to_string(), Some(false))
+        (b, Some(false))
     } else {
         (t, None)
     };
+    let tr_case = suffix.is_some_and(|e| match e {
+        "da" | "de" | "ta" | "te" => true,
+        "a" | "e" | "ya" | "ye" => after_saat || before_kadar,
+        "dan" | "den" | "tan" | "ten" => after_saat,
+        _ => false,
+    });
     let (h, m) = match body.split_once([':', '.']) {
         Some((h, m)) if m.len() == 2 => (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?),
         Some(_) => return None,
-        None if pm.is_some() => (body.parse().ok()?, 0),
+        None if pm.is_some() || tr_case || (after_saat && suffix.is_none()) => (body.parse().ok()?, 0),
         None => return None,
     };
     let h = match pm {
@@ -50,30 +112,63 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
     let mut i = 0;
     while i < toks.len() {
         let raw = toks[i];
-        let low = raw.trim_matches([',', ';']).to_lowercase();
+        let low = fold_tr(raw);
         i += 1;
         if minutes.is_none() {
             // "3 pm"
             if let Some(next) = toks.get(i).map(|t| t.to_lowercase()).filter(|t| t == "pm" || t == "am") {
-                if let Some(m) = time(&format!("{low}{next}")) {
+                if let Some(m) = time(&format!("{low}{next}"), false, false) {
                     minutes = Some(m);
                     i += 1;
                     drop_joiner(&mut words);
                     continue;
                 }
             }
-            if let Some(m) = time(&low) {
-                minutes = Some(m);
-                drop_joiner(&mut words);
+            let prev_num = words.len() >= 2 && is_number(words[words.len() - 2]);
+            let after_saat = words.last().is_some_and(|w| w.eq_ignore_ascii_case("saat")) && !prev_num && !is_unit(toks.get(i));
+            let matched = if let Some(m) = half_hour(&low, toks.get(i), toks.get(i + 1), after_saat) {
+                i += 1;
+                Some(m)
+            } else {
+                time(&low, after_saat, is_kadar(toks.get(i)))
+            };
+            if let Some(m) = matched {
+                if after_saat {
+                    words.pop();
+                } else {
+                    drop_joiner(&mut words);
+                }
+                minutes = Some(apply_tr_pm(&mut words, m));
+                if is_kadar(toks.get(i)) {
+                    i += 1;
+                }
                 continue;
             }
         }
         if day == today {
             let hit = match low.as_str() {
-                "today" | "dzisiaj" | "dziś" | "dzis" => Some(today),
-                "tomorrow" | "jutro" => Some(today.add(1)),
+                "today" | "bugün" | "bugun" | "dzisiaj" | "dziś" | "dzis" => Some(today),
+                "tomorrow" | "yarın" | "yarin" | "jutro" => Some(today.add(1)),
+                "öbür" | "obur" if toks.get(i).is_some_and(|s| matches!(fold_tr(s).as_str(), "gün" | "gun")) => {
+                    i += 1;
+                    Some(today.add(2))
+                }
+                "haftaya" => {
+                    if let Some(wd) = toks.get(i).and_then(|s| weekday_of(&fold_tr(s))) {
+                        i += 1;
+                        if toks.get(i).is_some_and(|s| matches!(fold_tr(s).as_str(), "günü" | "gunu")) {
+                            i += 1;
+                        }
+                        Some(today.week_start(true).add(7 + wd as i64))
+                    } else {
+                        Some(today.add(7))
+                    }
+                }
                 "pojutrze" => Some(today.add(2)),
-                _ => DAYS.iter().position(|n| n.contains(&low.as_str())).map(|wd| {
+                _ => weekday_of(&low).map(|wd| {
+                    if toks.get(i).is_some_and(|s| matches!(fold_tr(s).as_str(), "günü" | "gunu")) {
+                        i += 1;
+                    }
                     let ahead = (wd as i64 - today.weekday() as i64).rem_euclid(7);
                     today.add(if ahead == 0 { 7 } else { ahead })
                 }),
@@ -98,7 +193,7 @@ fn drop_joiner(words: &mut Vec<&str>) {
 
 /// `25`, `10m`, `1h 30m`, `90s`, `1:30` → seconds.
 pub fn duration(text: &str) -> Option<i64> {
-    let t = text.trim().to_lowercase();
+    let t = text.trim().replace('İ', "i").to_lowercase();
     if let Ok(m) = t.parse::<i64>() {
         return (1..=1440).contains(&m).then(|| m * 60);
     }
@@ -113,9 +208,9 @@ pub fn duration(text: &str) -> Option<i64> {
             return Some(());
         }
         let k = match unit.as_str() {
-            "h" | "hr" | "hour" | "hours" | "godz" | "g" => 3600,
-            "m" | "min" | "mins" | "minutes" | "minut" => 60,
-            "s" | "sec" | "secs" | "sek" => 1,
+            "h" | "hr" | "hour" | "hours" | "godz" | "g" | "sa" | "saat" => 3600,
+            "m" | "min" | "mins" | "minutes" | "minut" | "dk" | "dakika" => 60,
+            "s" | "sec" | "secs" | "sek" | "sn" | "saniye" => 1,
             _ => return None,
         };
         let secs = (num.replace(',', ".").parse::<f64>().ok()? * k as f64).round();
@@ -134,7 +229,7 @@ pub fn duration(text: &str) -> Option<i64> {
             }
             num.push(c);
         } else if matches!(c, '.' | ',') && !num.is_empty() && unit.is_empty() {
-            // "1.5h", or "2,5 min" the way it is written in Polish.
+            // "1.5h", or "2,5 min" the way it is written in Polish and Turkish.
             num.push(c);
         } else if c.is_alphabetic() {
             unit.push(c);
@@ -160,6 +255,43 @@ mod tests {
         assert_eq!(p("Buy 2 tickets"), Some(("Buy 2 tickets".into(), t, None)));
         assert_eq!(p("15:00"), None);
         assert_eq!(p("  "), None);
+    }
+    #[test]
+    fn turkish_entries() {
+        let today = Date::new(2026, 12, 24); // Thursday
+        let mon = Date::new(2026, 12, 21); // Monday
+        let p = |s: &str| parse(s, today).map(|e| (e.title, e.day, e.minutes));
+        let pm = |s: &str| parse(s, mon).map(|e| (e.title, e.day, e.minutes));
+        assert_eq!(p("Yarın 15:30 dişçi"), Some(("dişçi".into(), today.add(1), Some(930))));
+        assert_eq!(p("Bugün saat 14.00’te toplantı"), Some(("toplantı".into(), today, Some(840))));
+        assert_eq!(p("saat 3'te toplantı"), Some(("toplantı".into(), today, Some(180))));
+        assert_eq!(p("saat 15 toplantı"), Some(("toplantı".into(), today, Some(900))));
+        assert_eq!(p("Saat 9 buçukta toplantı"), Some(("toplantı".into(), today, Some(570))));
+        assert_eq!(p("Akşam 8'de yemek"), Some(("yemek".into(), today, Some(1200))));
+        assert_eq!(p("Akşam saat 8 buçukta yemek"), Some(("yemek".into(), today, Some(1230))));
+        assert_eq!(p("Öğleden sonra 3'te toplantı"), Some(("toplantı".into(), today, Some(900))));
+        assert_eq!(p("Raporu 17:00'ye kadar gönder"), Some(("Raporu gönder".into(), today, Some(1020))));
+        assert_eq!(p("Raporu 17'ye kadar gönder"), Some(("Raporu gönder".into(), today, Some(1020))));
+        assert_eq!(p("Raporu 17 buçuğa kadar gönder"), Some(("Raporu gönder".into(), today, Some(1050))));
+        assert_eq!(p("2 saat 15 dakika çalış"), Some(("2 saat 15 dakika çalış".into(), today, None)));
+        assert_eq!(p("2 buçuk saat çalış"), Some(("2 buçuk saat çalış".into(), today, None)));
+        assert_eq!(p("20'den fazla soru çöz"), Some(("20'den fazla soru çöz".into(), today, None)));
+        assert_eq!(p("3'lü priz al"), Some(("3'lü priz al".into(), today, None)));
+        assert_eq!(p("Ayın 15'inde toplantı"), Some(("Ayın 15'inde toplantı".into(), today, None)));
+        assert_eq!(p("Cuma günü sınav"), Some(("sınav".into(), today.add(1), None)));
+        assert_eq!(p("SALI 15:30'da İş görüşmesi"), Some(("İş görüşmesi".into(), today.add(5), Some(930))));
+        assert_eq!(p("Pazartesi alışveriş"), Some(("alışveriş".into(), today.add(4), None)));
+        assert_eq!(p("Öbür gün spor"), Some(("spor".into(), today.add(2), None)));
+        assert_eq!(p("Yarin ilac al"), Some(("ilac al".into(), today.add(1), None)));
+        assert_eq!(pm("haftaya salı sınav"), Some(("sınav".into(), Date::new(2026, 12, 29), None)));
+        assert_eq!(p("haftaya cuma günü sınav"), Some(("sınav".into(), Date::new(2027, 1, 1), None)));
+        assert_eq!(p("haftaya kontrol"), Some(("kontrol".into(), today.add(7), None)));
+        assert_eq!(duration("1 sa 30 dk"), Some(5400));
+        assert_eq!(duration("1,5 sa"), Some(5400));
+        assert_eq!(duration("2,5 dk"), Some(150));
+        assert_eq!(duration("1 saat 2 dakika 3 saniye"), Some(3723));
+        assert_eq!(duration("90sn"), Some(90));
+        assert_eq!(duration("10 DAKİKA"), Some(600));
     }
     #[test]
     fn durations() {

@@ -4,7 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
 use smooth_core::date::{clock, countdown, minutes};
-use smooth_core::i18n::{capital, long_date, month, tr, weekday_short};
+use smooth_core::i18n::{capital, long_date, month, tr, turkish, weekday_short};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
@@ -41,7 +41,7 @@ fn agenda_height(st: &State) -> f32 {
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
-    if h.media && st.track.is_some() {
+    if st.visible_track().is_some() {
         y += 116.0 + 10.0;
     }
     if h.timer {
@@ -78,7 +78,7 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
-    if h.media && st.track.is_some() {
+    if st.visible_track().is_some() {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
     }
@@ -130,7 +130,7 @@ pub fn draw(ui: &mut Ui) {
 
 fn media(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let Some(t) = &st.track else { return };
+    let Some(t) = st.visible_track() else { return };
     let tint = music_color(st);
     ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
     let mut a = r.inset(12.0, 12.0);
@@ -169,18 +169,32 @@ fn media(ui: &mut Ui, r: Rect) {
         ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
         ui.right(&countdown(t.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
     }
-    let m = keys.center(128.0, 32.0);
     use smooth_platform::media::Cmd;
+    transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+}
+
+pub(super) fn transport_keys(
+    ui: &mut Ui,
+    keys: Rect,
+    playing: bool,
+    prev: Option<smooth_platform::media::Cmd>,
+    toggle: Option<smooth_platform::media::Cmd>,
+    next: Option<smooth_platform::media::Cmd>,
+) {
+    let c = ui.c;
+    let m = keys.center(128.0, 32.0);
     let [p, k, n] = [0.0, 48.0, 96.0].map(|x| rect(m.x + x, m.y, 32.0, 32.0));
-    if t.can_prev {
-        ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(Cmd::Prev));
+    if let Some(cmd) = prev {
+        ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(cmd));
     }
-    ui.p.circle(k.cx(), k.cy(), 16.0, c.text);
-    let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
-    ui.p.icon(if t.playing { g::PAUSE } else { g::PLAY }, k, 14.0, ink);
-    ui.spot(k, if t.playing { tr("Pause") } else { tr("Play") }, 16.0, Act::Media(Cmd::Toggle));
-    if t.can_next {
-        ui.icon_button(n, g::NEXT, tr("Next"), Act::Media(Cmd::Next));
+    if let Some(cmd) = toggle {
+        ui.p.circle(k.cx(), k.cy(), 16.0, c.text);
+        let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
+        ui.p.icon(if playing { g::PAUSE } else { g::PLAY }, k, 14.0, ink);
+        ui.spot(k, if playing { tr("Pause") } else { tr("Play") }, 16.0, Act::Media(cmd));
+    }
+    if let Some(cmd) = next {
+        ui.icon_button(n, g::NEXT, tr("Next"), Act::Media(cmd));
     }
 }
 
@@ -205,8 +219,9 @@ fn timer(ui: &mut Ui, r: Rect) {
     let m = st.cfg.home.focus_minutes;
     ui.button(focus, Some(g::FOCUS), &format!("{} {m}", tr("Focus")), Kind::Primary, Act::Focus);
     a.cut_right(8.0);
+    let unit = if turkish() { "dk" } else { "min" };
     for n in [15, 5] {
-        ui.button(a.cut_right(if n > 9 { 62.0 } else { 55.0 }), None, &format!("{n} min"), Kind::Normal, Act::Timer(n * 60)).label = format!("{} {n} min", tr("Timer"));
+        ui.button(a.cut_right(if n > 9 { 62.0 } else { 55.0 }), None, &format!("{n} {unit}"), Kind::Normal, Act::Timer(n * 60)).label = format!("{} {n} {unit}", tr("Timer"));
         a.cut_right(6.0);
     }
     ui.spot(a, tr("Set a timer"), 10.0, Act::Field(Field::Timer)).role = Role::Field;
@@ -233,9 +248,11 @@ pub fn ago(st: &State, utc: i64) -> String {
     let s = (super::bar::utc(st) - utc).max(0);
     match s {
         0..=59 => tr("now").into(),
+        60..=3599 if turkish() => format!("{} dk", s / 60),
+        3600..=86399 if turkish() => format!("{} sa", s / 3600),
         60..=3599 => format!("{} min", s / 60),
         3600..=86399 => format!("{} h", s / 3600),
-        _ => smooth_core::i18n::plural((s / 86400) as u64, "day", "days", ["dzień", "dni", "dni"]),
+        _ => smooth_core::i18n::plural((s / 86400) as u64, "day", "days", ["dzień", "dni", "dni"], "gün"),
     }
 }
 

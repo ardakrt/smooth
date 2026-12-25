@@ -19,6 +19,10 @@ screen, at the bottom or at the top, and always in the middle, whatever is on it
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
 
+Hover over a player on the bar to play, pause or skip tracks from its window preview. Smooth shows the controls the
+player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
+to hide these controls.
+
 **It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
 light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
 three speeds.
@@ -53,11 +57,12 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
-mode, colour picker, night light, and the icons other programs keep in the notification area.
+mode, colour picker, night light, and the icons in the notification area. Smooth comes first under *In the background*.
+Click its icon to open settings, or right-click for bar settings and **Quit**. The same icon is available in the Windows notification area.
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
-Colours follow the wallpaper. There is a dark and a light theme, English and Polish, keyboard control everywhere, names
+Colours follow the wallpaper. There is a dark and a light theme, English, Polish and Turkish, keyboard control everywhere, names
 and values for screen readers, and no movement when Windows is told to show no animations.
 
 | Keys | |
@@ -70,11 +75,20 @@ and values for screen readers, and no movement when Windows is told to show no a
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
 | middle click on an app | new window |
 | drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
-| right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon ends its program |
+| right click | menu; <kbd>Shift</kbd>+right click on another app's notification-area icon offers to end its task |
 
 Each of these can be handed back to Windows in the settings.
 
+Turkish also works in Start (`zamanlayıcı 10 dk`) and the calendar (`Yarın 15:30 dişçi`).
+
+In *Settings → Islands*, choose which islands to show and how to align them. *Split* puts the first island on the left
+and the others on the right. Drag the Start button to move the apps together, or drag an icon to move just that app.
+Turn off *Show greeting* to hide the pill while it is idle. If you hide every island, open Smooth again to reach settings.
+
 To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*.
+
+In *Settings → Bar*, turn off *Automatically hide the taskbar* to keep the bar visible outside full screen.
+Turn it back on to use the same hiding mode as before.
 
 ## Your taskbar always comes back
 

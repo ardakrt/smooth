@@ -83,6 +83,7 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+    TrayIcon(u8),
 }
 
 struct TrayMenu {
@@ -247,7 +248,7 @@ impl App {
         st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
-            media: media::start(link.post(Msg::Track)),
+            media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
             notes: notify::start(link.post(Msg::Notes)),
             light: power::brightness(link.post(Msg::Screens)),
@@ -316,6 +317,7 @@ impl App {
         a.windows();
         a.build()?;
         a.take_over();
+        a.after(Tick::TrayIcon(0), 0);
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
@@ -462,7 +464,7 @@ impl App {
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.visible().any(|i| measured(&i));
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -480,7 +482,7 @@ impl App {
         }
         // The second hand: a running timer, or a song that is being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
-        let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
+        let playing = self.st.visible_track().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
@@ -567,6 +569,11 @@ impl App {
                 self.after(Tick::Look, 2000);
             }
             Tick::Cover => taskbar::cover(),
+            Tick::TrayIcon(attempt) => {
+                if !win::tray_icon(self.host, true) && attempt < 3 {
+                    self.after(Tick::TrayIcon(attempt + 1), 1000 << attempt);
+                }
+            }
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
                 if self.soft {
@@ -627,7 +634,7 @@ impl App {
             }
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
-                self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+                self.after(Tick::Limits, if self.st.cfg.bar.enabled(Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -719,7 +726,15 @@ impl App {
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => self.power(),
+            Ev::TrayMenu(x, y) => {
+                let (x, y) = if (x, y) == (-1, -1) { util::cursor() } else { (x, y) };
+                if let Some(s) = self.screen(util::monitor_at(x, y)).or_else(|| self.screen(self.here())) {
+                    let (x, y) = s.point(x - s.m.x, y - s.m.y);
+                    self.open_menu(What::Menu(Menu::Smooth), s.m.id, x, y);
+                }
+            }
             Ev::Explorer => {
+                self.later(Tick::TrayIcon(0), 200);
                 // A new taskbar knows nothing about the old one, nor about our strips.
                 if !self.run.trial {
                     taskbar::cover_again();
@@ -842,6 +857,10 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::Players(players) => {
+                st.players = players;
+                self.dirty |= topic::PLAYERS;
+            }
             Msg::Track(t) => {
                 let new = t.as_ref().and_then(|t| t.cover.clone());
                 match new {
@@ -854,7 +873,9 @@ impl App {
                     None => st.cover = None,
                 }
                 st.track = t;
-                self.dirty |= topic::MEDIA;
+                if st.cfg.home.media {
+                    self.dirty |= topic::MEDIA;
+                }
             }
             Msg::Levels(v) => {
                 st.levels = v;
@@ -1067,10 +1088,9 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
-            Lang::Auto => sys.polish,
-            Lang::En => false,
-            Lang::Pl => true,
+        smooth_core::i18n::set_language(match cfg.general.language {
+            Lang::Auto => sys.language,
+            lang => lang,
         });
         let dark = match cfg.look.theme {
             Theme::Dark => true,
@@ -1180,16 +1200,17 @@ impl App {
         let on = !self.run.trial;
         keys::WIN.store(on && g.win_key, Relaxed);
         keys::ALT_TAB.store(on && g.alt_tab, Relaxed);
-        keys::VOLUME.store(on && g.media_keys, Relaxed);
+        let volume = g.media_keys && self.st.cfg.bar.enabled(Island::Pill);
+        keys::VOLUME.store(on && volume, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips) {
+        if on && !self.game && (g.win_key || g.alt_tab || volume || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
         }
-        if on && g.replace_taskbar {
+        if on && g.replace_taskbar && self.st.cfg.bar.visible().next().is_some() {
             taskbar::hide();
             self.after(Tick::Cover, 500);
             // Better before there is a tray host of ours in between, but not at any price.
@@ -1206,7 +1227,7 @@ impl App {
     fn reserve(&mut self) {
         let c = &self.st.cfg;
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        let on = c.bar.visible().next().is_some() && c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
         for s in &mut self.screens {
             s.reserve(&self.st, on);
         }
@@ -1367,7 +1388,7 @@ impl App {
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || self.news(full),
+                news: shot || self.st.cfg.bar.enabled(Island::Pill) && (pointed || self.news(full)),
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
@@ -1727,7 +1748,9 @@ impl App {
 
     fn tray(&mut self, e: tray::Event) {
         match e {
-            tray::Event::Icons(v) => {
+            tray::Event::Icons(mut v) => {
+                // Quick settings draws its own themed shortcut, even without Explorer.
+                v.retain(|icon| icon.hwnd != self.host);
                 let mut icons = self.st.icons.borrow_mut();
                 icons.retain(|k, _| !k.starts_with("tray:"));
                 for (i, t) in v.iter().enumerate() {
@@ -1921,13 +1944,15 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys && c.bar.enabled(Island::Pill), g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide, c.bar.visible().next().is_some())
         };
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
+        } else if was.bar.enabled(Island::Pill) != now.bar.enabled(Island::Pill) {
+            self.aside();
         }
-        if !now.alerts.shots || !now.feeds.clipboard {
+        if !now.alerts.shots || !now.feeds.clipboard || !now.bar.enabled(Island::Pill) {
             self.drop_shot();
         }
         if was.weather.town != now.weather.town {
@@ -1998,6 +2023,7 @@ impl App {
         self.save();
         audio::stop_listening();
         keys::stop();
+        win::tray_icon(self.host, false);
         tray::stop();
         self.screens.clear();
         if !self.run.trial {
