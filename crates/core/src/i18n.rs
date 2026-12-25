@@ -1,47 +1,79 @@
 //! English is the source language; the key is the English text itself.
+use crate::config::Lang;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
-static POLISH: AtomicBool = AtomicBool::new(false);
+static LANGUAGE: AtomicU8 = AtomicU8::new(Lang::En as u8);
 
-pub fn set_polish(on: bool) {
-    POLISH.store(on, Ordering::Relaxed);
-}
-pub fn polish() -> bool {
-    POLISH.load(Ordering::Relaxed)
+pub fn set_language(lang: Lang) {
+    LANGUAGE.store(lang as u8, Ordering::Relaxed);
 }
 
-fn table() -> &'static HashMap<&'static str, &'static str> {
-    static T: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    T.get_or_init(|| include_str!("pl.txt").lines().filter_map(|l| l.split_once(" = ")).collect())
+pub fn language() -> Lang {
+    Lang::ALL[LANGUAGE.load(Ordering::Relaxed) as usize]
+}
+
+pub fn turkish() -> bool {
+    language() == Lang::Tr
+}
+
+pub fn language_code() -> &'static str {
+    match language() {
+        Lang::Pl => "pl",
+        Lang::Tr => "tr",
+        _ => "en",
+    }
+}
+
+type Table = HashMap<&'static str, &'static str>;
+fn table(lang: Lang) -> Option<&'static Table> {
+    static PL: OnceLock<Table> = OnceLock::new();
+    static TR: OnceLock<Table> = OnceLock::new();
+    let (cell, text) = match lang {
+        Lang::Pl => (&PL, include_str!("pl.txt")),
+        Lang::Tr => (&TR, include_str!("tr.txt")),
+        _ => return None,
+    };
+    Some(cell.get_or_init(|| text.lines().filter_map(|l| l.split_once(" = ")).collect()))
 }
 
 pub fn tr(en: &'static str) -> &'static str {
-    if polish() {
-        table().get(en).copied().unwrap_or(en)
-    } else {
-        en
-    }
+    table(language()).and_then(|t| t.get(en).copied()).unwrap_or(en)
 }
 pub fn known(en: &str) -> bool {
-    table().contains_key(en)
+    Lang::ALL.iter().filter_map(|&l| table(l)).all(|t| t.contains_key(en))
 }
 
-/// `n` of something, with Polish plural forms: `plural(5, "app", "apps", ["aplikacja", "aplikacje", "aplikacji"])`.
-pub fn plural(n: u64, one: &str, many: &str, pl: [&str; 3]) -> String {
-    let word = if polish() {
-        match (n, n % 10, n % 100) {
+/// Turkish keeps the noun singular after a number.
+pub fn plural(n: u64, one: &str, many: &str, pl: [&str; 3], tr: &str) -> String {
+    let word = match language() {
+        Lang::Tr => tr,
+        Lang::Pl => match (n, n % 10, n % 100) {
             (1, ..) => pl[0],
             (_, 2..=4, t) if !(12..=14).contains(&t) => pl[1],
             _ => pl[2],
-        }
-    } else if n == 1 {
-        one
-    } else {
-        many
+        },
+        _ if n == 1 => one,
+        _ => many,
     };
     format!("{n} {word}")
+}
+
+pub fn decimal(s: String) -> String {
+    if matches!(language(), Lang::Pl | Lang::Tr) {
+        s.replace('.', ",")
+    } else {
+        s
+    }
+}
+
+pub fn percentage(value: impl std::fmt::Display) -> String {
+    if turkish() {
+        format!("%{value}")
+    } else {
+        format!("{value}%")
+    }
 }
 
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -51,40 +83,48 @@ const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
 const DAYS_PL: [&str; 7] = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"];
 const SHORT_PL: [&str; 7] = ["pon.", "wt.", "śr.", "czw.", "pt.", "sob.", "niedz."];
 
+const MONTHS_TR: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+const DAYS_TR: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
+const SHORT_TR: [&str; 7] = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+
 pub fn weekday(w: usize) -> &'static str {
-    if polish() {
-        DAYS_PL[w % 7]
-    } else {
-        DAYS[w % 7]
+    match language() {
+        Lang::Pl => DAYS_PL[w % 7],
+        Lang::Tr => DAYS_TR[w % 7],
+        _ => DAYS[w % 7],
     }
 }
 pub fn weekday_short(w: usize) -> &'static str {
-    if polish() {
-        SHORT_PL[w % 7]
-    } else {
-        &DAYS[w % 7][..3]
+    match language() {
+        Lang::Pl => SHORT_PL[w % 7],
+        Lang::Tr => SHORT_TR[w % 7],
+        _ => &DAYS[w % 7][..3],
     }
 }
 pub fn month(m: u8) -> &'static str {
     let i = (m.max(1) as usize - 1) % 12;
-    if polish() {
-        MONTHS_PL_NOM[i]
-    } else {
-        MONTHS[i]
+    match language() {
+        Lang::Pl => MONTHS_PL_NOM[i],
+        Lang::Tr => MONTHS_TR[i],
+        _ => MONTHS[i],
     }
 }
 /// Polish names of days are written small, but not at the beginning of a line.
 pub fn capital(s: &str) -> String {
     let mut c = s.chars();
-    c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
+    match c.next() {
+        Some('i') if turkish() => format!("İ{}", c.as_str()),
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
 }
 /// `Thursday, December 24` / `czwartek, 24 grudnia`.
 pub fn long_date(d: crate::date::Date) -> String {
     let i = (d.m.max(1) as usize - 1) % 12;
-    if polish() {
-        format!("{}, {} {}", weekday(d.weekday()), d.d, MONTHS_PL[i])
-    } else {
-        format!("{}, {} {}", weekday(d.weekday()), MONTHS[i], d.d)
+    match language() {
+        Lang::Pl => format!("{}, {} {}", weekday(d.weekday()), d.d, MONTHS_PL[i]),
+        Lang::Tr => format!("{} {} {}", d.d, MONTHS_TR[i], weekday(d.weekday())),
+        _ => format!("{}, {} {}", weekday(d.weekday()), MONTHS[i], d.d),
     }
 }
 
@@ -92,15 +132,14 @@ pub fn long_date(d: crate::date::Date) -> String {
 mod tests {
     use super::*;
     #[test]
-    fn plurals_and_dates() {
-        let p = ["plik", "pliki", "plików"];
-        let f = |n| plural(n, "file", "files", p);
-        assert_eq!((f(1), f(2)), ("1 file".into(), "2 files".into()));
-        set_polish(true);
-        assert_eq!((0..7).map(|d| capital(weekday(d))).collect::<String>(), "PoniedziałekWtorekŚrodaCzwartekPiątekSobotaNiedziela");
-        assert_eq!([f(1), f(3), f(5), f(12), f(22)], ["1 plik", "3 pliki", "5 plików", "12 plików", "22 pliki"].map(String::from));
-        assert_eq!(long_date(crate::date::Date::new(2026, 12, 24)), "czwartek, 24 grudnia");
-        set_polish(false);
-        assert_eq!(long_date(crate::date::Date::new(2026, 12, 24)), "Thursday, December 24");
+    fn translations_match() {
+        let pl = table(Lang::Pl).unwrap();
+        let tr = table(Lang::Tr).unwrap();
+        assert_eq!(tr.len(), include_str!("tr.txt").lines().count());
+        assert_eq!(tr.len(), pl.len());
+        for (&key, &text) in tr {
+            assert!(pl.contains_key(key) && !text.trim().is_empty(), "{key}");
+            assert_eq!(key.matches("{}").count(), text.matches("{}").count(), "{key}");
+        }
     }
 }

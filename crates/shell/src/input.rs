@@ -1069,7 +1069,7 @@ impl App {
             _ => {
                 let c = unsafe { char::from_u32(MapVirtualKeyW(k.0 as u32, MAPVK_VK_TO_CHAR) & 0xffff) };
                 let Some(c) = c.filter(|c| c.is_alphanumeric() || *c == ' ') else { return };
-                self.st.drafts.entry(Field::Filter).or_default().insert(&c.to_lowercase().to_string());
+                self.st.drafts.entry(Field::Filter).or_default().insert(&c.to_lowercase().next().unwrap_or(c).to_string());
             }
         }
         self.filter_switcher();
