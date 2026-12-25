@@ -355,6 +355,7 @@ pub struct State {
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
@@ -441,6 +442,7 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            players: vec![],
             cover: None,
             levels: Default::default(),
             sound: Default::default(),
