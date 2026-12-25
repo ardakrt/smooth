@@ -191,6 +191,8 @@ pub struct Bar {
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
+    /// Which mode to restore when the user turns auto-hide back on.
+    pub last_auto_hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
@@ -335,6 +337,16 @@ impl Default for Look {
         }
     }
 }
+impl Bar {
+    pub fn toggle_auto_hide(&mut self) {
+        if self.hide == Hide::Never {
+            self.hide = if self.last_auto_hide == Hide::Always { Hide::Always } else { Hide::Covered };
+        } else {
+            self.last_auto_hide = self.hide;
+            self.hide = Hide::Never;
+        }
+    }
+}
 impl Default for Bar {
     fn default() -> Self {
         use Island::*;
@@ -345,6 +357,7 @@ impl Default for Bar {
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
+            last_auto_hide: Hide::Covered,
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
@@ -528,6 +541,23 @@ mod tests {
             assert_eq!(c.general.language, lang);
         }
         assert_eq!(Config::parse("[general]\nlanguage = \"unknown\"\n").general.language, "auto");
+    }
+    #[test]
+    fn auto_hide_restores_the_previous_mode_across_restarts() {
+        for (value, mode) in [("covered", Hide::Covered), ("always", Hide::Always)] {
+            let mut c = Config::parse(&format!("[bar]\nhide = '{value}'\nreserve_space = false"));
+            assert_eq!(c.bar.hide, mode);
+            c.bar.toggle_auto_hide();
+            let mut saved = Config::parse(&toml::to_string(&c).unwrap());
+            assert_eq!(saved.bar.hide, Hide::Never);
+            saved.bar.toggle_auto_hide();
+            assert_eq!(saved.bar.hide, mode);
+            assert!(!saved.bar.reserve_space);
+        }
+        let mut bar = Bar::default();
+        assert_eq!(bar.hide, Hide::Never);
+        bar.toggle_auto_hide();
+        assert_eq!(bar.hide, Hide::Covered);
     }
     #[test]
     fn one_bad_value_costs_one_value() {
