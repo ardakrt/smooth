@@ -18,6 +18,11 @@ macro_rules! choice {
 choice!(Edge { Bottom, Top });
 choice!(BarAlign { Center, Left, Right, Split });
 choice!(
+    /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
+    /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
+    AppsOn { Everywhere, MainAndOwn, Own }
+);
+choice!(
     /// When the bar leaves by itself.
     Hide { Never, Covered, Always }
 );
@@ -41,13 +46,16 @@ choice!(
     /// Where an AI account is shown.
     Seat { Bar, Panel, Hidden }
 );
+choice!(
+    /// What the disk island tells: the space that is left, or how busy the drive is.
+    DiskShows { Free, Activity }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Lang { Auto, En, Pl, Tr });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -96,12 +104,27 @@ pub enum Island {
     Github,
     ScreenTime,
     Wallpaper,
+    Tray,
+    ShowDesktop,
 }
 
 impl Island {
-    pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper];
-    /// Keep the main controls ahead of optional widgets on a narrow display.
+    pub const ALL: &'static [Island] = &[
+        Island::Status,
+        Island::Pill,
+        Island::Apps,
+        Island::Memory,
+        Island::Cpu,
+        Island::Disk,
+        Island::Network,
+        Island::Ai,
+        Island::Github,
+        Island::ScreenTime,
+        Island::Wallpaper,
+        Island::Tray,
+        Island::ShowDesktop,
+    ];
+    /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }
@@ -125,7 +148,8 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
-    pub language: Lang,
+    /// `auto`, or the code of one of the languages in `i18n`.
+    pub language: String,
     pub name: String,
     pub size: Size,
     pub replace_taskbar: bool,
@@ -166,19 +190,58 @@ pub struct Bar {
     pub hidden_islands: Vec<Island>,
     pub align: BarAlign,
     pub greeting: bool,
+    /// Preferred offset within the available horizontal travel, from 0 to u16::MAX.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub positions: BTreeMap<Island, u16>,
+    pub start_in_apps: bool,
+    pub snap: bool,
     pub all_screens: bool,
+    /// Only with a bar on every screen.
+    pub apps_on: AppsOn,
+    /// Open panels beside the bar without moving its islands.
+    pub floating_panels: bool,
     pub hide: Hide,
-    /// Which mode to restore when the user turns auto-hide back on.
+    /// Restore the previous mode when auto-hide is switched back on.
     pub last_auto_hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
+    /// App icon size in device-independent pixels.
+    pub icon_size: f32,
     pub magnify: bool,
+    pub middle_click_closes: bool,
     pub labels: bool,
+    pub disk: DiskShows,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
+    /// Persistent notification icon identities, in the order they were pinned.
+    pub tray_pins: Vec<String>,
+}
+
+impl Bar {
+    fn include_tray(&mut self) {
+        if !self.tray_pins.is_empty() && !self.order.contains(&Island::Tray) {
+            let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
+            self.order.insert(at, Island::Tray);
+        }
+    }
+
+    pub fn toggle_tray_pin(&mut self, key: &str) {
+        if self.tray_pins.iter().any(|k| k == key) {
+            self.tray_pins.retain(|k| k != key);
+        } else {
+            self.tray_pins.push(key.to_owned());
+            self.hidden_islands.retain(|i| *i != Island::Tray);
+            self.include_tray();
+        }
+    }
+}
+
+impl Bar {
+    pub const ICON_SIZE_MIN: f32 = 16.0;
+    pub const ICON_SIZE_MAX: f32 = 32.0;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -243,6 +306,8 @@ pub struct Feeds {
 pub struct Ai {
     /// Read what T3 Code knows.
     pub t3: bool,
+    /// Read what the Claude app and Claude Code tell.
+    pub claude: bool,
     pub codex: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
@@ -257,7 +322,7 @@ pub struct Ai {
 impl Default for General {
     fn default() -> Self {
         Self {
-            language: Lang::Auto,
+            language: crate::i18n::AUTO.into(),
             name: String::new(),
             size: Size::Normal,
             replace_taskbar: true,
@@ -287,16 +352,6 @@ impl Default for Look {
         }
     }
 }
-impl Bar {
-    pub fn toggle_auto_hide(&mut self) {
-        if self.hide == Hide::Never {
-            self.hide = if self.last_auto_hide == Hide::Always { Hide::Always } else { Hide::Covered };
-        } else {
-            self.last_auto_hide = self.hide;
-            self.hide = Hide::Never;
-        }
-    }
-}
 impl Default for Bar {
     fn default() -> Self {
         use Island::*;
@@ -306,26 +361,48 @@ impl Default for Bar {
             hidden_islands: vec![],
             align: BarAlign::Center,
             greeting: true,
+            positions: BTreeMap::new(),
+            start_in_apps: false,
+            snap: true,
             all_screens: true,
+            apps_on: AppsOn::Everywhere,
+            floating_panels: false,
             hide: Hide::Never,
             last_auto_hide: Hide::Covered,
             reserve_space: true,
+            icon_size: 26.0,
             magnify: true,
+            middle_click_closes: false,
             labels: true,
+            disk: DiskShows::Free,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            tray_pins: vec![],
         }
     }
 }
 impl Bar {
+    pub fn toggle_auto_hide(&mut self) {
+        if self.hide == Hide::Never {
+            self.hide = if self.last_auto_hide == Hide::Always { Hide::Always } else { Hide::Covered };
+        } else {
+            self.last_auto_hide = self.hide;
+            self.hide = Hide::Never;
+        }
+    }
+
     pub fn enabled(&self, i: Island) -> bool {
-        self.order.contains(&i) && !self.hidden_islands.contains(&i)
+        self.order.contains(&i) && self.shown_in_order(i)
+    }
+
+    fn shown_in_order(&self, i: Island) -> bool {
+        !self.hidden_islands.contains(&i) && (i != Island::Tray || !self.tray_pins.is_empty())
     }
 
     pub fn visible(&self) -> impl Iterator<Item = Island> + '_ {
-        self.order.iter().copied().filter(|i| !self.hidden_islands.contains(i))
+        self.order.iter().copied().filter(|i| self.shown_in_order(*i))
     }
 
     pub fn show(&mut self, i: Island, on: bool) {
@@ -339,40 +416,46 @@ impl Bar {
         }
     }
 
-    /// Update only the slots that were on the screen where the drag started.
-    pub fn reorder(&mut self, moved: &[Island]) {
-        let slots = self.order.iter_mut().filter(|id| moved.contains(id));
-        for (slot, id) in slots.zip(moved) {
-            *slot = *id;
-        }
-    }
-
     /// Move past the next enabled island, keeping hidden positions intact.
     pub fn shift(&mut self, i: Island, right: bool) {
         let Some(at) = self.order.iter().position(|x| *x == i) else { return };
         let neighbour = if right { (at + 1..self.order.len()).find(|&n| self.enabled(self.order[n])) } else { (0..at).rev().find(|&n| self.enabled(self.order[n])) };
         if let Some(to) = neighbour.filter(|_| self.enabled(i)) {
+            let other = self.order[to];
+            let (a, b) = (self.positions.remove(&i), self.positions.remove(&other));
+            if let Some(x) = a {
+                self.positions.insert(other, x);
+            }
+            if let Some(x) = b {
+                self.positions.insert(i, x);
+            }
             self.order.swap(at, to);
         }
+    }
+
+    pub fn align_to(&mut self, align: BarAlign) {
+        self.positions.clear();
+        self.align = align;
     }
 
     pub fn apps_left(&mut self) {
         self.show(Island::Apps, true);
         self.order.retain(|i| *i != Island::Apps);
         self.order.insert(0, Island::Apps);
-        self.align = BarAlign::Split;
+        self.align_to(BarAlign::Split);
     }
 
     pub fn minimal(&mut self) {
         self.order = vec![Island::Apps, Island::Pill, Island::Status];
         self.hidden_islands = vec![Island::Pill];
-        self.align = BarAlign::Center;
+        self.align_to(BarAlign::Center);
     }
 
     pub fn reset_layout(&mut self) {
         self.order = Self::default().order;
+        self.include_tray();
         self.hidden_islands.clear();
-        self.align = BarAlign::Center;
+        self.align_to(BarAlign::Center);
         self.greeting = true;
     }
 }
@@ -410,7 +493,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {
@@ -457,7 +540,15 @@ impl Config {
         c.repair();
         c
     }
+    /// Does anything need the notifications of other programs? If not, nobody reads them.
+    pub fn reads_notifications(&self) -> bool {
+        self.home.notifications || self.alerts.in_pill || self.alerts.codes
+    }
     pub fn repair(&mut self) {
+        // A language this version does not have, from a newer one or a typo, follows the system.
+        if crate::i18n::find(&self.general.language).is_none() {
+            self.general.language = crate::i18n::AUTO.into();
+        }
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
@@ -466,9 +557,11 @@ impl Config {
             }
         }
         seen.clear();
+        self.bar.positions.retain(|k, _| self.bar.order.contains(k));
         self.bar.hidden_islands.retain(|i| self.bar.order.contains(i) && seen.insert(*i));
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
-        if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
+        self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
@@ -492,31 +585,78 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
+        let mut c = Config::parse("[bar]\nmagnify = false");
+        assert!(!c.bar.middle_click_closes);
+        c.bar.middle_click_closes = true;
+        let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert!(saved.bar.middle_click_closes);
+        assert!(!saved.bar.magnify);
+    }
+
+    #[test]
     fn round_trip() {
         let mut c = Config::default();
-        c.general.language = Lang::Tr;
-        assert_eq!(Config::parse("[general]\nlanguage = \"tr\"").general.language, Lang::Tr);
+        c.general.language = "tr".into();
+        assert_eq!(Config::parse("[general]\nlanguage = \"tr\"").general.language, "tr");
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
+        assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
+        c.bar.floating_panels = true;
+        assert!(!c.bar.order.contains(&Island::ShowDesktop));
+        c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
+
     #[test]
-    fn auto_hide_restores_the_previous_mode_across_restarts() {
-        for (value, mode) in [("covered", Hide::Covered), ("always", Hide::Always)] {
-            let mut c = Config::parse(&format!("[bar]\nhide = '{value}'\nreserve_space = false"));
-            assert_eq!(c.bar.hide, mode);
-            c.bar.toggle_auto_hide();
-            let mut saved = Config::parse(&toml::to_string(&c).unwrap());
-            assert_eq!(saved.bar.hide, Hide::Never);
-            saved.bar.toggle_auto_hide();
-            assert_eq!(saved.bar.hide, mode);
-            assert!(!saved.bar.reserve_space);
+    fn tray_pins_keep_their_order_and_their_place_on_the_bar() {
+        let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]");
+        assert!(c.bar.tray_pins.is_empty() && !c.bar.order.contains(&Island::Tray));
+        c.bar.toggle_tray_pin("app:chat:1");
+        c.bar.toggle_tray_pin("guid:2222");
+        assert_eq!(c.bar.tray_pins, ["app:chat:1", "guid:2222"]);
+        assert!(c.bar.order.windows(2).any(|pair| pair == [Island::Tray, Island::Status]));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        c.bar.toggle_tray_pin("app:chat:1");
+        assert_eq!(c.bar.tray_pins, ["guid:2222"]);
+        c.bar.order.rotate_left(1);
+        c.bar.toggle_tray_pin("guid:2222");
+        c.bar.toggle_tray_pin("app:chat:1");
+        assert_eq!(c.bar.order.last(), Some(&Island::Tray));
+        assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+    }
+    #[test]
+    fn languages_round_trip() {
+        for lang in ["auto", "en", "pl", "ru"] {
+            let c = Config::parse(&format!("[general]\nlanguage = \"{lang}\"\n"));
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+            assert_eq!(c.general.language, lang);
         }
-        let mut bar = Bar::default();
-        assert_eq!(bar.hide, Hide::Never);
-        bar.toggle_auto_hide();
-        assert_eq!(bar.hide, Hide::Covered);
+        assert_eq!(Config::parse("[general]\nlanguage = \"unknown\"\n").general.language, "auto");
+    }
+    #[test]
+    fn pinning_preserves_custom_order_and_reveals_a_hidden_tray() {
+        let mut c = Config::parse("[bar]\norder = [\"apps\", \"status\", \"pill\"]");
+        let b = &mut c.bar;
+        b.toggle_tray_pin("app:chat");
+        b.shift(Island::Tray, false);
+        b.positions.insert(Island::Tray, 12345);
+        b.show(Island::Tray, false);
+        b.toggle_tray_pin("app:mail");
+        assert_eq!(b.visible().next(), Some(Island::Tray));
+        b.toggle_tray_pin("app:chat");
+        b.toggle_tray_pin("app:mail");
+        assert_eq!(b.visible().next(), Some(Island::Apps));
+        b.toggle_tray_pin("app:chat");
+        assert_eq!(b.visible().next(), Some(Island::Tray));
+        assert_eq!(b.positions[&Island::Tray], 12345);
+        b.minimal();
+        assert!(!b.enabled(Island::Tray));
+        b.reset_layout();
+        assert!(b.enabled(Island::Tray));
+        assert_eq!(b.tray_pins, ["app:chat"]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 
     #[test]
@@ -543,14 +683,21 @@ mod tests {
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
     }
     #[test]
-    fn dragging_leaves_hidden_idle_and_overflow_slots_alone() {
-        use Island::*;
-        let mut bar = Bar { order: vec![Cpu, Status, Pill, Memory, Apps, Ai], ..Default::default() };
-        bar.greeting = false;
-        bar.show(Memory, false);
-        bar.reorder(&[Apps, Ai, Status]);
-        assert_eq!(bar.order, [Cpu, Apps, Pill, Memory, Ai, Status]);
-        assert!(!bar.enabled(Memory));
+    fn auto_hide_restores_the_previous_mode_across_restarts() {
+        for (value, mode) in [("covered", Hide::Covered), ("always", Hide::Always)] {
+            let mut c = Config::parse(&format!("[bar]\nhide = '{value}'\nreserve_space = false"));
+            assert_eq!(c.bar.hide, mode);
+            c.bar.toggle_auto_hide();
+            let mut saved = Config::parse(&toml::to_string(&c).unwrap());
+            assert_eq!(saved.bar.hide, Hide::Never);
+            saved.bar.toggle_auto_hide();
+            assert_eq!(saved.bar.hide, mode);
+            assert!(!saved.bar.reserve_space);
+        }
+        let mut bar = Bar::default();
+        assert_eq!(bar.hide, Hide::Never);
+        bar.toggle_auto_hide();
+        assert_eq!(bar.hide, Hide::Covered);
     }
 
     #[test]
@@ -586,8 +733,30 @@ mod tests {
         assert_eq!(c.bar.pins, Some(vec!["editor".into()]));
     }
     #[test]
+    fn free_positions_and_start_preference_round_trip_independently() {
+        use Island::*;
+        let mut c = Config::parse("[bar]\norder = ['status','pill','apps']");
+        assert!(!c.bar.start_in_apps && c.bar.positions.is_empty());
+        c.bar.start_in_apps = true;
+        c.bar.positions = [(Status, 0), (Pill, 31000), (Apps, u16::MAX)].into();
+        c.bar.show(Pill, false);
+        c.bar.shift(Apps, false);
+        assert_eq!(c.bar.positions[&Apps], 0);
+        assert_eq!(c.bar.positions[&Pill], 31000);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        for preset in [Bar::apps_left, Bar::minimal, Bar::reset_layout] {
+            let mut bar = c.bar.clone();
+            preset(&mut bar);
+            assert!(bar.positions.is_empty() && bar.start_in_apps);
+        }
+        c.bar.align_to(BarAlign::Left);
+        assert!(c.bar.positions.is_empty() && c.bar.start_in_apps);
+    }
+
+    #[test]
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+        assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
 }

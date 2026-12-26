@@ -17,8 +17,8 @@ use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WIND
 /// What came of looking for a new version.
 pub enum Answer {
     Newest(Release),
-    /// There is no release, or none this program could use.
     Nothing,
+    Invalid,
     Silence,
 }
 
@@ -38,31 +38,25 @@ fn old(exe: &Path) -> PathBuf {
 }
 /// Once nobody needs them any more.
 pub fn clean() {
-    for f in [new(&exe()), old(&exe())] {
+    clean_beside(&exe());
+}
+pub fn clean_beside(exe: &Path) {
+    for f in [new(exe), old(exe)] {
         let _ = std::fs::remove_file(f);
     }
 }
 
-/// GitHub shows a private repository only to those who have signed in, and `gh` has, if it is there.
-/// Smooth itself never sees a password or a token.
-fn gh(args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new("gh").arg("api").args(args).stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
-    out.status.success().then_some(out.stdout)
+fn latest() -> Answer {
+    match web::get(&format!("https://api.github.com/repos/{REPO}/releases/latest")) {
+        Ok(body) => release::read(&body).map_or(Answer::Invalid, Answer::Newest),
+        Err(e) if web::missing(&e) => Answer::Nothing,
+        Err(_) => Answer::Silence,
+    }
 }
 
 pub fn look(link: &Link) {
     let link = link.clone();
-    thread("update", move || {
-        let path = format!("repos/{REPO}/releases/latest");
-        let text = match web::get(&format!("https://api.github.com/{path}")) {
-            Err(e) if web::missing(&e) => Ok(gh(&[&path]).map(|b| String::from_utf8_lossy(&b).into_owned())),
-            r => r.map(Some),
-        };
-        link.send(Msg::Release(match text {
-            Ok(t) => t.and_then(|t| release::read(&t)).map_or(Answer::Nothing, Answer::Newest),
-            Err(_) => Answer::Silence,
-        }));
-    });
+    thread("update", move || link.send(Msg::Release(latest())));
 }
 
 /// Fetch it and put it in place. When that has worked, this program only has to end.
@@ -82,17 +76,15 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
             link.send(Msg::Fetched(p as f32 / 100.0));
         }
     };
-    let b = match web::fetch(&r.url, LARGEST as usize, part) {
-        Err(e) if web::missing(&e) => {
-            let path = r.api.strip_prefix("https://api.github.com/").unwrap_or(&r.api);
-            gh(&["-H", "Accept: application/octet-stream", path]).ok_or(e.message())?
-        }
-        b => b.map_err(|e| e.message())?,
-    };
-    if b.len() as u64 != r.size || sha256(&b) != r.sum {
+    let b = web::fetch(&r.url, LARGEST as usize, part).map_err(|e| e.message())?;
+    verify(&b, r)?;
+    Ok(b)
+}
+fn verify(b: &[u8], r: &Release) -> Result<(), String> {
+    if b.len() as u64 != r.size || sha256(b) != r.sum {
         return Err(tr("What arrived is not what was published").into());
     }
-    Ok(b)
+    Ok(())
 }
 
 fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), String> {
@@ -109,7 +101,7 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
     }
-    let _ = std::fs::remove_file(&old);
+    make_room(&old, Duration::from_secs(30));
     // Windows lets a program that is running be renamed, but not overwritten.
     let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
     swapped.map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
@@ -120,6 +112,13 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         let _ = std::fs::rename(&old, exe);
         e.to_string()
     })
+}
+/// Right after an update the program before it still watches over this one, and Windows keeps the file of whatever is running.
+fn make_room(old: &Path, time: Duration) {
+    let since = Instant::now();
+    while std::fs::remove_file(old).is_err() && old.exists() && since.elapsed() < time {
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 /// What a program answers to `--version`, if it does so within a moment.
 fn says(exe: &Path) -> Option<String> {
@@ -185,10 +184,34 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
 mod tests {
     use super::*;
     #[test]
+    fn mismatched_bytes_are_rejected_before_installation() {
+        let r = Release { version: release::Version(1, 0, 0), notes: vec![], url: String::new(), api: String::new(), size: 3, sum: sha256(b"abc"), page: String::new() };
+        assert!(verify(b"abc", &r).is_ok());
+        assert!(verify(b"abd", &r).is_err());
+        assert!(verify(b"ab", &r).is_err());
+    }
+    #[test]
     fn names_of_the_files() {
         let exe = Path::new(r"C:\Some.folder\smooth.exe");
         assert_eq!(new(exe), Path::new(r"C:\Some.folder\smooth.new.exe"));
         assert_eq!(old(exe).with_extension("").with_extension("exe"), exe);
+    }
+    /// Two updates in a row: the second one waits for the watch of the first to end.
+    #[test]
+    fn waits_for_a_file_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let old = std::env::temp_dir().join(format!("smooth-room-{}.exe", std::process::id()));
+        std::fs::write(&old, "the one before").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&old).unwrap();
+        make_room(&old, Duration::from_millis(100));
+        assert!(old.exists());
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        make_room(&old, Duration::from_secs(20));
+        assert!(!old.exists());
+        t.join().unwrap();
     }
     /// Something that is not the program must leave the running one alone.
     #[test]
