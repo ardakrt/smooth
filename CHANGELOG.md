@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.1
+
+### Sabit çubuk arka planı
+
+- Otomatik gizleme kapalıyken büyütülmüş veya kenara yaslanmış bir pencere çubuğa dayandığında, adaların arasında görünen duvar kâğıdının yerini temaya uygun düz bir zemin alır.
+- Pencereyi küçülttüğünüzde masaüstü yeniden görünür. Her monitör kendi pencerelerine göre davranır.
+- Otomatik gizleme açıkken veya çubuk için alan ayırmadığınızda görünüm değişmez.
+
+### Fixed bar background
+
+- When a maximized or snapped window meets the reserved bar, a theme-aware background fills the gaps between islands on that monitor. The desktop and auto-hide modes stay transparent.
+
 ## 0.6.0
 
 ### Smooth · ardakrt
