@@ -3,6 +3,19 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.2
+
+### Güncelleyici düzeltmesi
+
+- Smooth açıkken taşınabilir dosyanın adını değiştirir veya aynı sürücüde başka bir klasöre taşırsanız güncelleyici artık dosyanın yeni konumunu takip eder.
+- Güncelleme başarısız olursa Hakkında ekranında hata mesajını tam olarak okuyabilir ve GitHub üzerinden sürüm sayfasına ulaşabilirsiniz.
+- 0.6.0 veya 0.6.1 güncellemeyi kuramazsa Smooth menüsünden Çık'ı seçin. Programı bulunduğu klasörden yeniden açıp tekrar deneyin. Gerekirse aşağıdaki smooth.exe dosyasını indirip Smooth kapalıyken eski kopyanın yerine koyun. Ayarlarınızı silmeniz gerekmez.
+
+### Updater fix
+
+- Portable copies now follow same-volume moves and renames while running. About shows the full error and a link to the release if an update fails.
+- If your older build cannot update, quit Smooth and reopen it at its current location before retrying. You can also replace the old executable with the attached smooth.exe while Smooth is closed.
+
 ## 0.6.1
 
 ### Sabit çubuk arka planı

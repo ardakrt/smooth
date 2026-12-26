@@ -165,10 +165,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Clips,
             }
         }
-        "about" | "about-current" | "about-check" | "about-download" => {
+        "about" | "about-current" | "about-check" | "about-download" | "about-failed" => {
             st.update = match name {
                 "about-check" => Update::default(),
                 "about-current" => new_version(false),
+                "about-failed" => Update { stage: Stage::Failed(smooth_core::i18n::tr("The file was moved or deleted").into()), ..new_version(true) },
                 "about-download" => Update { stage: Stage::Fetching(0.46), ..new_version(true) },
                 _ => new_version(true),
             };

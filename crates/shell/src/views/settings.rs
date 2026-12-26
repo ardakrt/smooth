@@ -485,11 +485,13 @@ fn rows(l: &mut List, p: Page) {
                 (Stage::Fetching(progress), _) => drop(l.row(&title, &format!("{} · {}", tr("Fetching the new version"), smooth_core::i18n::percent((progress * 100.0).round())), 0.0)),
                 (Stage::Ready, _) => drop(l.row(&title, tr("Starting it"), 0.0)),
                 (_, Some(r)) => {
-                    let hint = match &u.stage {
-                        Stage::Failed(e) => e.clone(),
-                        _ => tr("Smooth {} is here").replace("{}", &r.version.to_string()),
-                    };
-                    l.button(&title, &hint, tr("Update now"), Act::Update);
+                    if let Stage::Failed(error) = &u.stage {
+                        l.button(&title, tr("That did not work"), tr("Try again"), Act::Update);
+                        l.note(error);
+                        l.button(tr("Download"), &format!("{} · {}", smooth_core::release::REPO, r.version), "GitHub", Act::Url(r.page.clone()));
+                    } else {
+                        l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("Update now"), Act::Update);
+                    }
                     l.button(tr("New version"), &r.version.to_string(), tr("See what is new"), Act::Open(What::Update));
                 }
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
