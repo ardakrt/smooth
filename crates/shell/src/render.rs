@@ -88,7 +88,7 @@ pub fn run(args: &[String]) -> Result<()> {
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, has("reserved"))?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -487,7 +487,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, reserved: bool) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
@@ -505,6 +505,11 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         }
         match list.first() {
             None => {
+                // `--render bar out.png reserved`: an app abuts the bar instead of the wallpaper.
+                if reserved {
+                    p.fill(rect(0.0, 0.0, w, h - layout::STRIP), 0.0, st.pal.solid);
+                    p.fill(rect(0.0, h - layout::STRIP, w, layout::STRIP), 0.0, crate::overlay::Overlay::strip_color(st));
+                }
                 let all = layout::islands(st, sh, &mut ctx, None);
                 if st.editing_bar.is_some() {
                     let r = layout::editor(ctx, st.cfg.bar.edge).offset(0.0, h - ctx.h);
