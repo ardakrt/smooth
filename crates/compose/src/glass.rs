@@ -43,8 +43,8 @@ pub enum Backdrop {
 /// `background-refraction-edge.frag` / `background-all.frag` math).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Liquid {
-    /// Resting taskbar islands use the same frost texture without a raised lens.
-    pub flat: bool,
+    /// A shallow optical edge for resting taskbar islands.
+    pub thin_bar: bool,
     /// Master strength. The optical settings below include this factor.
     pub intensity: f32,
     /// Refraction displacement strength, 0–100.
@@ -63,6 +63,32 @@ pub struct Liquid {
     pub splay: f32,
     /// Subtle outer/inner glass border outline opacity, 0–100 (0 removes the border).
     pub border: f32,
+}
+
+impl Liquid {
+    /// Keep panel settings intact and share the same screen blur across all islands.
+    fn optics(mut self) -> Self {
+        if self.thin_bar {
+            self.depth = (2.5 + self.depth * 0.08).min(5.0);
+            self.refraction = (self.refraction * 1.45).min(68.0);
+            self.dispersion = 0.0;
+            self.light_intensity = (self.light_intensity * 1.55).min(80.0);
+            self.border = self.border.min(45.0);
+        }
+        self
+    }
+}
+
+// Roll off very bright backgrounds behind light text (and vice versa) without
+// darkening every pixel with a heavy tint. Matches barColor in the GPU shader.
+fn bar_color((r, g, b): (f32, f32, f32), dark: bool) -> (f32, f32, f32) {
+    let y = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+    let l = if dark { y } else { 1.0 - y };
+    let excess = (l - 0.40).max(0.0);
+    let gain = 1.0 - excess * excess / ((0.18 + excess) * l.max(0.001));
+    let base = if dark { 0.0 } else { 255.0 };
+    let channel = |v: f32| base + (v - base) * gain;
+    (channel(r), channel(g), channel(b))
 }
 
 pub struct GlassStyle {
@@ -227,7 +253,7 @@ pub fn render_liquid_preview(src: &Bitmap, overlay: (f32, f32), shape: Shape, li
     // Optional aggressively downsampled Gaussian frost buffer (never ds=1!).
     // `mappedFace()` vibrancy & milky veil are pre-baked onto the tiny buffer ONCE
     // instead of running per pixel across the entire panel.
-    let blur_sigma = if has_frost { liq.frost * scale * res * 0.85 } else { 0.0 };
+    let blur_sigma = if has_frost { liq.frost * scale * res * (if liq.thin_bar { 0.48 } else { 0.85 }) } else { 0.0 };
     let pad = (disp_base * 1.5 * (1.0 + disp_amp)).ceil().clamp(4.0, 80.0) as usize;
     let frost_buf: Option<(Vec<u8>, usize, usize, f32)> = if has_frost {
         let ds: usize = if blur_sigma >= 12.0 {
@@ -295,10 +321,11 @@ pub fn render_liquid_preview(src: &Bitmap, overlay: (f32, f32), shape: Shape, li
             }
 
             // Fast path for flat interior pixels well inside the bevel.
-            if liq.flat || d < -depth_px - 3.5 {
+            if d < -depth_px - 3.5 {
                 let fx = map_origin_x + x as f32 * map_scale_x;
                 let fy = map_origin_y + y as f32 * map_scale_y;
-                let (r, g, b) = sample_rgb(sample_buf, sample_w, sample_h, fx, fy);
+                let rgb = sample_rgb(sample_buf, sample_w, sample_h, fx, fy);
+                let (r, g, b) = if liq.thin_bar { bar_color(rgb, dark) } else { rgb };
                 out[idx] = b.round().clamp(0.0, 255.0) as u8;
                 out[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
                 out[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
@@ -337,7 +364,9 @@ pub fn render_liquid_preview(src: &Bitmap, overlay: (f32, f32), shape: Shape, li
                 sample_rgb(sample_buf, sample_w, sample_h, bx, by)
             };
 
-            if !has_frost {
+            if liq.thin_bar {
+                (r, g, b) = bar_color((r, g, b), dark);
+            } else if !has_frost {
                 // Subtle vibrancy lift along the clear refracted bevel.
                 let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
                 let sat = 1.0 + (if dark { 0.28 } else { 0.22 }) * bevel_mask;
@@ -358,7 +387,16 @@ pub fn render_liquid_preview(src: &Bitmap, overlay: (f32, f32), shape: Shape, li
 
             let shade_band = (1.0 - (d + 2.2).abs() / 1.8).clamp(0.0, 1.0);
             let border = (liq.border / 100.0).clamp(0.0, 1.0);
-            let shade_a = shade_band * border * (if dark { 0.16 } else { 0.10 }) * (0.5 + 0.5 * ndotl.abs());
+            let shade_a = shade_band
+                * border
+                * (if liq.thin_bar {
+                    0.0
+                } else if dark {
+                    0.16
+                } else {
+                    0.10
+                })
+                * (0.5 + 0.5 * ndotl.abs());
             r *= 1.0 - shade_a;
             g *= 1.0 - shade_a;
             b *= 1.0 - shade_a;
@@ -586,6 +624,7 @@ impl Glass {
         }
         // Prefer hardware D3D11 HLSL shader (< 0.3 ms/frame, full 60 FPS, silky GPU Gaussian frost).
         // Falls back cleanly to CPU rasterization if no hardware GPU is available.
+        let optics = cache.params.optics();
         let mut rendered_gpu = false;
         if let Some(gpu) = crate::liquid_gpu::LiquidGpu::shared() {
             let mut gl_slot = self.gpu_lens.borrow_mut();
@@ -598,7 +637,7 @@ impl Glass {
                 }
             }
             if let Some(gl) = gl_slot.as_mut() {
-                if gl.render(wall, cache.overlay, shape, &cache.params, cache.scale, cache.dark).is_ok() {
+                if gl.render(wall, cache.overlay, shape, &optics, cache.scale, cache.dark).is_ok() {
                     let _ = gl.visual.SetIsVisible(true);
                     let _ = self.lens.visual.SetIsVisible(false);
                     rendered_gpu = true;
@@ -609,7 +648,7 @@ impl Glass {
             if let Some(gl) = self.gpu_lens.borrow().as_ref() {
                 let _ = gl.visual.SetIsVisible(false);
             }
-            let (pw, ph, px) = render_liquid_preview(wall, cache.overlay, shape, &cache.params, cache.scale, cache.dark);
+            let (pw, ph, px) = render_liquid_preview(wall, cache.overlay, shape, &optics, cache.scale, cache.dark);
             self.lens.paint(pw as f32, ph as f32, 1.0, |p| p.raw(pw, ph, &px))?;
             self.lens.stretch()?;
             self.lens.visual.SetIsVisible(true)?;
@@ -646,17 +685,12 @@ impl Glass {
 
     fn apply_liquid_rim(&self, liq: Liquid) -> Result<()> {
         let b = (liq.border / 100.0).clamp(0.0, 1.0);
-        if b <= 0.005 {
+        // On the bar the shader draws a single directional hairline.
+        if liq.thin_bar || b <= 0.005 {
             return self.rim.SetIsVisible(false);
         }
         let c = &self.gfx.compositor;
         let shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
-        if liq.flat {
-            let line = c.CreateColorBrushWithColor(ui_color(Color::WHITE.alpha((0.30 * b).min(0.14))))?;
-            shape.SetStrokeThickness(1.0)?;
-            shape.SetStrokeBrush(&line)?;
-            return self.rim.SetIsVisible(true);
-        }
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
@@ -672,7 +706,7 @@ impl Glass {
     pub fn update_liquid(&self, mut params: Liquid) -> Result<()> {
         let mut slot = self.liquid_cache.borrow_mut();
         let Some(cache) = slot.as_mut() else { return Ok(()) };
-        params.flat = cache.params.flat;
+        params.thin_bar = cache.params.thin_bar;
         if cache.params == params {
             return Ok(());
         }
@@ -689,7 +723,7 @@ impl Glass {
 
     pub fn style(&self, s: &GlassStyle, p: &Palette, island: bool) -> Result<()> {
         let c = &self.gfx.compositor;
-        let flat = island && s.liquid.is_some();
+        let thin_bar = island && s.liquid.is_some();
         match (&s.backdrop, s.liquid) {
             (Backdrop::Live, Some(liq)) => {
                 // When we have a live desktop capture, keep `backdrop` completely transparent so
@@ -781,7 +815,7 @@ impl Glass {
                 self.release_lens();
             } else {
                 let ov = self.rim.Size()?;
-                self.liquid_cache.replace(Some(LiquidCache { params: Liquid { flat, ..liq }, wall: s.raw_wall.clone(), overlay: (ov.X, ov.Y), scale: s.scale, dark: s.dark, last_key: None }));
+                self.liquid_cache.replace(Some(LiquidCache { params: Liquid { thin_bar, ..liq }, wall: s.raw_wall.clone(), overlay: (ov.X, ov.Y), scale: s.scale, dark: s.dark, last_key: None }));
                 let cur = self.shape(Instant::now());
                 let _ = self.bake_liquid(cur, true);
             }
@@ -790,9 +824,8 @@ impl Glass {
             self.release_lens();
         }
 
-        if flat {
-            // One neutral wash instead of a top-to-bottom bevel on the short bar.
-            let wash = if p.dark { Color { r: 0.065, g: 0.075, b: 0.095, a: p.tint.0.a * 0.49 } } else { Color::WHITE.alpha(p.tint.0.a * 0.44) };
+        if thin_bar {
+            let wash = if p.dark { Color { r: 0.065, g: 0.075, b: 0.095, a: p.tint.0.a * 0.22 } } else { Color::WHITE.alpha(p.tint.0.a * 0.20) };
             self.tint.SetBrush(&c.CreateColorBrushWithColor(ui_color(wash))?)?;
         } else {
             let tint = c.CreateLinearGradientBrush()?;
@@ -815,7 +848,7 @@ impl Glass {
         let shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
         if let Some(liq) = s.liquid {
             self.sheen.SetIsVisible(false)?;
-            let _ = self.apply_liquid_rim(Liquid { flat, ..liq });
+            let _ = self.apply_liquid_rim(Liquid { thin_bar, ..liq });
         } else {
             self.rim.SetIsVisible(true)?;
             self.sheen.SetIsVisible(false)?;
@@ -828,7 +861,7 @@ impl Glass {
             shape.SetStrokeBrush(&rim)?;
         }
 
-        let (shadow, r) = if flat { (&s.bar_shadow, s.bar_reach) } else { (&s.shadow, s.shadow_reach) };
+        let (shadow, r) = if thin_bar { (&s.bar_shadow, s.bar_reach) } else { (&s.shadow, s.shadow_reach) };
         if let Some(brush) = shadow {
             self.shadow.SetBrush(brush)?;
             let drop_y = if s.liquid.is_some() { 0.0 } else { (r * 0.18).round() };

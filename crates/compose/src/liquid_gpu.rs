@@ -98,10 +98,34 @@ cbuffer GlassParams : register(b0) {
     float  intensity;
     float  splay;
     float  dark;
-    float  padding;
+    float  thinBar;
     float  hasFrost;
     float  border;
 };
+
+// Keep the desktop hue and soften only extreme luminance behind the bar text.
+float3 barColor(float3 col) {
+    float y = dot(col, float3(0.2126, 0.7152, 0.0722));
+    float l = dark > 0.5 ? y : 1.0 - y;
+    float excess = max(l - 0.40, 0.0);
+    float gain = 1.0 - excess * excess / ((0.18 + excess) * max(l, 0.001));
+    float base = dark > 0.5 ? 0.0 : 1.0;
+    return base + (col - base) * gain;
+}
+
+// Reuse the panel blur. A small local filter lets nearby colors through
+// without compositing a sharp duplicate of the wallpaper or blurring it twice.
+float3 barSample(float2 uv, float3 blurred, float bevel) {
+    if (hasFrost < 0.5) return barColor(blurred);
+    float2 stepUV = (1.0 + frostT * 2.0) / max(overlaySize, 1.0);
+    float2 crossUV = float2(stepUV.x, -stepUV.y);
+    float3 local = sharpTex.SampleLevel(linSamp, uv + stepUV, 0).rgb
+                 + sharpTex.SampleLevel(linSamp, uv - stepUV, 0).rgb
+                 + sharpTex.SampleLevel(linSamp, uv + crossUV, 0).rgb
+                 + sharpTex.SampleLevel(linSamp, uv - crossUV, 0).rgb;
+    float diffusion = saturate(frostT * 1.5) * (0.88 - 0.32 * bevel);
+    return barColor(lerp(local * 0.25, blurred, diffusion));
+}
 
 float meniscusDeflect(float u, float ior) {
     float sinA = clamp((1.0 - u) * 0.78, 0.0, 0.78);
@@ -149,10 +173,10 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float frostMix = (hasFrost > 0.5) ? saturate(frostT * 3.0) : 0.0;
 
     // Fast path for flat interior pixels well inside the bevel.
-    // Flat surfaces keep diffusion but skip refraction and the second, shaded rim.
-    if (depthPx == 0.0 || d < -depthPx - 3.5) {
+    if (d < -depthPx - 3.5) {
         float2 clampedUV = clamp(screenUV, 0.0, 1.0);
         float3 col = srcTex.SampleLevel(linSamp, clampedUV, 0).rgb;
+        if (thinBar > 0.5) return float4(barSample(clampedUV, col, 0.0), 1.0);
         if (frostMix > 0.0 && frostMix < 1.0) {
             float3 sh = sharpTex.SampleLevel(linSamp, clampedUV, 0).rgb;
             col = lerp(sh, col, frostMix);
@@ -188,12 +212,14 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     } else {
         col = srcTex.SampleLevel(linSamp, baseUV, 0).rgb;
     }
-    if (frostMix > 0.0 && frostMix < 1.0) {
+    if (thinBar > 0.5) {
+        col = barSample(baseUV, col, bevelMask);
+    } else if (frostMix > 0.0 && frostMix < 1.0) {
         float3 sh = sharpTex.SampleLevel(linSamp, baseUV, 0).rgb;
         col = lerp(sh, col, frostMix);
     }
 
-    if (frostMix < 1.0) {
+    if (thinBar < 0.5 && frostMix < 1.0) {
         float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
         float sat = 1.0 + (dark > 0.5 ? 0.28 : 0.22) * bevelMask * (1.0 - frostMix);
         col = saturate(lerp(float3(luma, luma, luma), col, sat));
@@ -207,7 +233,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
     float shadeBand = saturate(1.0 - abs(d + 2.2) / 1.8);
     float shadeA = shadeBand * border * (dark > 0.5 ? 0.16 : 0.10) * (0.5 + 0.5 * abs(ndotl));
-    col *= (1.0 - shadeA);
+    if (thinBar < 0.5) col *= (1.0 - shadeA);
 
     float borderBand = saturate(1.0 - abs(d + 0.75) / 1.05);
     float fresnel = pow(saturate(1.0 - max(-d, 0.0) / 3.2), 2.0);
@@ -244,7 +270,7 @@ struct GlassCb {
     intensity: f32,
     splay: f32,
     dark: f32,
-    _padding: f32,
+    thin_bar: f32,
     has_frost: f32,
     border: f32,
 }
@@ -575,7 +601,7 @@ impl GpuLens {
 
             let min_half = (rw as f32 * 0.5).min(rh as f32 * 0.5).max(1.0);
             let corner = shape.radius.min(min_half).max(1.0);
-            let depth_px = if liq.flat { 0.0 } else { (liq.depth * scale).clamp(3.0, min_half) };
+            let depth_px = (liq.depth * scale).clamp(3.0, min_half);
             let refr_amp = (liq.refraction / 100.0) * depth_px * 1.45;
             let disp_amp = (liq.dispersion / 100.0) * 0.65;
             let disp_base = if disp_amp > 0.01 { refr_amp.max(depth_px * 0.16 * disp_amp) } else { refr_amp };
@@ -595,7 +621,7 @@ impl GpuLens {
                 intensity: (liq.light_intensity / 100.0).clamp(0.0, 1.0),
                 splay: (liq.splay / 100.0).clamp(0.0, 1.0),
                 dark: if dark { 1.0 } else { 0.0 },
-                _padding: 0.0,
+                thin_bar: if liq.thin_bar { 1.0 } else { 0.0 },
                 has_frost: if has_frost { 1.0 } else { 0.0 },
                 border: (liq.border / 100.0).clamp(0.0, 1.0),
             };

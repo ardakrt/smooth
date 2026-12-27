@@ -265,7 +265,7 @@ impl Overlay {
         // lets a second, sharp copy of the desktop bleed through the frost.
         let intensity = l.glass_intensity / 100.0;
         (st.look.transparency && l.glass != smooth_core::config::Glass::Solid && !st.force_blur && l.material == smooth_core::config::Material::Glass).then_some(Liquid {
-            flat: false,
+            thin_bar: false,
             intensity,
             refraction: l.glass_refraction * intensity,
             depth: l.glass_depth,
