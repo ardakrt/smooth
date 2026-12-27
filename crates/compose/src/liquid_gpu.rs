@@ -103,6 +103,11 @@ cbuffer GlassParams : register(b0) {
     float  border;
 };
 
+// Premultiplied alpha lets Windows composite the real desktop under the lens.
+float barAlpha(float bevel) {
+    return lerp(0.40 * frostT, 0.92, bevel);
+}
+
 // Keep the desktop hue and soften only extreme luminance behind the bar text.
 float3 barColor(float3 col) {
     float y = dot(col, float3(0.2126, 0.7152, 0.0722));
@@ -176,7 +181,10 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     if (d < -depthPx - 3.5) {
         float2 clampedUV = clamp(screenUV, 0.0, 1.0);
         float3 col = srcTex.SampleLevel(linSamp, clampedUV, 0).rgb;
-        if (thinBar > 0.5) return float4(barSample(clampedUV, col, 0.0), 1.0);
+        if (thinBar > 0.5) {
+            float alpha = barAlpha(0.0);
+            return float4(barSample(clampedUV, col, 0.0) * alpha, alpha);
+        }
         if (frostMix > 0.0 && frostMix < 1.0) {
             float3 sh = sharpTex.SampleLevel(linSamp, clampedUV, 0).rgb;
             col = lerp(sh, col, frostMix);
@@ -243,7 +251,8 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float rimA = saturate(borderBand * (baseRim + (0.85 * spec + 0.65 * opp) * border) + fresnel * 0.10 * border);
 
     float edgeAA = saturate(0.5 - d);
-    return float4(lerp(col, float3(1.0, 1.0, 1.0), rimA) * edgeAA, edgeAA);
+    float coverage = edgeAA * (thinBar > 0.5 ? barAlpha(bevelMask) : 1.0);
+    return float4(lerp(col, float3(1.0, 1.0, 1.0), rimA) * coverage, coverage);
 }
 "#;
 

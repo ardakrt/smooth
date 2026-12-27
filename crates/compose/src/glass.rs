@@ -66,6 +66,16 @@ pub struct Liquid {
 }
 
 impl Liquid {
+    // A clear centre lets the compositor show the desktop directly. Keep the
+    // stronger optical layer at the rim only. Mirrors barAlpha in the shader.
+    fn lens_alpha(&self, bevel: f32) -> f32 {
+        if !self.thin_bar {
+            return 1.0;
+        }
+        let centre = 0.40 * (self.frost / 24.0).clamp(0.0, 1.0);
+        centre + (0.92 - centre) * bevel
+    }
+
     /// Keep panel settings intact and share the same screen blur across all islands.
     fn optics(mut self) -> Self {
         if self.thin_bar {
@@ -306,6 +316,7 @@ pub fn render_liquid_preview(src: &Bitmap, overlay: (f32, f32), shape: Shape, li
     let corner_blend_w = depth_px.max(corner) * 0.70;
 
     let mut out = vec![0u8; rw * rh * 4];
+    let centre_alpha = liq.lens_alpha(0.0);
     for y in 0..rh {
         let sy = (y as f32 + 0.5) - half_h;
         let py = sy.abs();
@@ -326,10 +337,10 @@ pub fn render_liquid_preview(src: &Bitmap, overlay: (f32, f32), shape: Shape, li
                 let fy = map_origin_y + y as f32 * map_scale_y;
                 let rgb = sample_rgb(sample_buf, sample_w, sample_h, fx, fy);
                 let (r, g, b) = if liq.thin_bar { bar_color(rgb, dark) } else { rgb };
-                out[idx] = b.round().clamp(0.0, 255.0) as u8;
-                out[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
-                out[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
-                out[idx + 3] = 255;
+                out[idx] = (b * centre_alpha).round().clamp(0.0, 255.0) as u8;
+                out[idx + 1] = (g * centre_alpha).round().clamp(0.0, 255.0) as u8;
+                out[idx + 2] = (r * centre_alpha).round().clamp(0.0, 255.0) as u8;
+                out[idx + 3] = (255.0 * centre_alpha).round() as u8;
                 continue;
             }
 
@@ -409,10 +420,10 @@ pub fn render_liquid_preview(src: &Bitmap, overlay: (f32, f32), shape: Shape, li
             let rim_a = (border_band * (base_rim + (0.85 * spec + 0.65 * opp) * border.max(0.0)) + fresnel * 0.10 * border).clamp(0.0, 0.96);
 
             let edge_aa = (0.5 - d).clamp(0.0, 1.0);
-            let out_a = edge_aa;
-            let pre_b = (255.0 * rim_a + b * (1.0 - rim_a)) * edge_aa;
-            let pre_g = (255.0 * rim_a + g * (1.0 - rim_a)) * edge_aa;
-            let pre_r = (255.0 * rim_a + r * (1.0 - rim_a)) * edge_aa;
+            let out_a = edge_aa * liq.lens_alpha(bevel_mask);
+            let pre_b = (255.0 * rim_a + b * (1.0 - rim_a)) * out_a;
+            let pre_g = (255.0 * rim_a + g * (1.0 - rim_a)) * out_a;
+            let pre_r = (255.0 * rim_a + r * (1.0 - rim_a)) * out_a;
 
             out[idx] = pre_b.round().clamp(0.0, 255.0) as u8;
             out[idx + 1] = pre_g.round().clamp(0.0, 255.0) as u8;
@@ -725,6 +736,11 @@ impl Glass {
         let c = &self.gfx.compositor;
         let thin_bar = island && s.liquid.is_some();
         match (&s.backdrop, s.liquid) {
+            // Never put an opaque wallpaper or acrylic fallback behind a translucent bar.
+            (Backdrop::Live | Backdrop::Wallpaper(_), _) if thin_bar => {
+                self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color::BLACK.alpha(0.0)))?)?;
+                self.backdrop.SetOpacity(0.0)?;
+            }
             (Backdrop::Live, Some(liq)) => {
                 // When we have a live desktop capture, keep `backdrop` completely transparent so
                 // neither `frost == 0` nor `frost > 0` picks up muddy DWM Acrylic underneath.
