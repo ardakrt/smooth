@@ -261,16 +261,19 @@ impl Overlay {
     }
     pub(crate) fn liquid(st: &State) -> Option<Liquid> {
         let l = &st.cfg.look;
+        // Scale the optics, not the composited image. Fading the whole lens
+        // lets a second, sharp copy of the desktop bleed through the frost.
+        let intensity = l.glass_intensity / 100.0;
         (st.look.transparency && l.glass != smooth_core::config::Glass::Solid && !st.force_blur && l.material == smooth_core::config::Material::Glass).then_some(Liquid {
-            intensity: l.glass_intensity / 100.0,
-            refraction: l.glass_refraction,
+            intensity,
+            refraction: l.glass_refraction * intensity,
             depth: l.glass_depth,
-            dispersion: l.glass_dispersion,
-            frost: l.glass_frost,
+            dispersion: l.glass_dispersion * intensity,
+            frost: l.glass_frost * intensity,
             light_angle: l.glass_light_angle,
-            light_intensity: l.glass_light_intensity,
+            light_intensity: l.glass_light_intensity * intensity,
             splay: l.glass_splay,
-            border: l.glass_border,
+            border: l.glass_border * intensity,
         })
     }
     /// Pixels of the window as units of the interface.

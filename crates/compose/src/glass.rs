@@ -43,7 +43,7 @@ pub enum Backdrop {
 /// `background-refraction-edge.frag` / `background-all.frag` math).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Liquid {
-    /// Opacity of the optical layer, without affecting content or the base tint.
+    /// Master strength. The optical settings below include this factor.
     pub intensity: f32,
     /// Refraction displacement strength, 0–100.
     pub refraction: f32,
@@ -72,7 +72,6 @@ pub struct GlassStyle {
     pub raw_wall: Option<Rc<Bitmap>>,
     pub scale: f32,
     pub dark: bool,
-    pub live_mode: bool,
 }
 
 impl GlassStyle {
@@ -86,7 +85,7 @@ impl GlassStyle {
             let corner = (22.0 * scale).round();
             let inset = reach + corner;
             let n = (inset * 2.0) as u32 + 2;
-            let px = shadow_pixels(n, reach, corner, strength);
+            let px = shadow_pixels(n, reach, corner, strength, liquid.is_some());
             let layer = gfx.layer()?;
             layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
             layer.stretch()?;
@@ -95,8 +94,7 @@ impl GlassStyle {
             nine.SetSource(layer.brush())?;
             (Some(nine), reach)
         };
-        let live_mode = matches!(backdrop, Backdrop::Live);
-        Ok(GlassStyle { backdrop, shadow, shadow_reach, frost_blur, liquid, raw_wall, scale, dark, live_mode })
+        Ok(GlassStyle { backdrop, shadow, shadow_reach, frost_blur, liquid, raw_wall, scale, dark })
     }
 }
 
@@ -194,10 +192,6 @@ fn aberrate_sample(buf: &[u8], w: usize, h: usize, cx: f32, cy: f32, ox: f32, oy
 /// - Downsampled 3-pass separable Gaussian frost across the full glass surface (corners included)
 /// - Crisp 1px SDF Fresnel border with opposite caustic bounce & inner thickness shadow
 pub fn render_liquid_preview(src: &Bitmap, overlay: (f32, f32), shape: Shape, liq: &Liquid, scale: f32, dark: bool) -> (u32, u32, Vec<u8>) {
-    render_liquid_pixels(src, overlay, shape, liq, scale, dark, false)
-}
-
-fn render_liquid_pixels(src: &Bitmap, overlay: (f32, f32), shape: Shape, liq: &Liquid, scale: f32, dark: bool, bevel_only: bool) -> (u32, u32, Vec<u8>) {
     let area = (shape.rect.w * shape.rect.h).max(1.0);
     let res = if area <= 1_000_000.0 { 1.0_f32 } else { (1_000_000.0 / area).sqrt().clamp(0.6, 1.0) };
     let rw = ((shape.rect.w * res).round() as usize).clamp(4, 1920);
@@ -214,10 +208,7 @@ fn render_liquid_pixels(src: &Bitmap, overlay: (f32, f32), shape: Shape, liq: &L
     let depth_px = (liq.depth * scale * res).clamp(3.0, min_half);
     let inv_depth = 1.0 / depth_px;
 
-    let has_frost = liq.frost > 0.01;
-    // When frost > 0, cover the entire surface (including corners and center) with smooth
-    // Figma/iOS Gaussian diffusion instead of mixing with muddy DWM Acrylic underneath.
-    let use_bevel_only = bevel_only && !has_frost;
+    let has_frost = liq.frost > 0.05;
     let refr_amp = (liq.refraction / 100.0) * depth_px * 1.45;
     let disp_amp = (liq.dispersion / 100.0) * 0.65;
     let disp_base = if disp_amp > 0.01 { refr_amp.max(depth_px * 0.16 * disp_amp) } else { refr_amp };
@@ -295,15 +286,13 @@ fn render_liquid_pixels(src: &Bitmap, overlay: (f32, f32), shape: Shape, liq: &L
 
             // Fast path for flat interior pixels well inside the bevel.
             if d < -depth_px - 3.5 {
-                if !use_bevel_only {
-                    let fx = map_origin_x + x as f32 * map_scale_x;
-                    let fy = map_origin_y + y as f32 * map_scale_y;
-                    let (r, g, b) = sample_rgb(sample_buf, sample_w, sample_h, fx, fy);
-                    out[idx] = b.round().clamp(0.0, 255.0) as u8;
-                    out[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
-                    out[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
-                    out[idx + 3] = 255;
-                }
+                let fx = map_origin_x + x as f32 * map_scale_x;
+                let fy = map_origin_y + y as f32 * map_scale_y;
+                let (r, g, b) = sample_rgb(sample_buf, sample_w, sample_h, fx, fy);
+                out[idx] = b.round().clamp(0.0, 255.0) as u8;
+                out[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+                out[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
+                out[idx + 3] = 255;
                 continue;
             }
 
@@ -372,12 +361,10 @@ fn render_liquid_pixels(src: &Bitmap, overlay: (f32, f32), shape: Shape, liq: &L
             let rim_a = (border_band * (base_rim + (0.85 * spec + 0.65 * opp) * border.max(0.0)) + fresnel * 0.10 * border).clamp(0.0, 0.96);
 
             let edge_aa = (0.5 - d).clamp(0.0, 1.0);
-            let lens_a = if use_bevel_only { ((1.0 - u).powf(0.88) * (0.90 + 0.10 * splay)).clamp(0.0, 1.0) } else { 1.0 };
-
-            let out_a = (rim_a + lens_a * (1.0 - rim_a)) * edge_aa;
-            let pre_b = (255.0 * rim_a + b * lens_a * (1.0 - rim_a)) * edge_aa;
-            let pre_g = (255.0 * rim_a + g * lens_a * (1.0 - rim_a)) * edge_aa;
-            let pre_r = (255.0 * rim_a + r * lens_a * (1.0 - rim_a)) * edge_aa;
+            let out_a = edge_aa;
+            let pre_b = (255.0 * rim_a + b * (1.0 - rim_a)) * edge_aa;
+            let pre_g = (255.0 * rim_a + g * (1.0 - rim_a)) * edge_aa;
+            let pre_r = (255.0 * rim_a + r * (1.0 - rim_a)) * edge_aa;
 
             out[idx] = pre_b.round().clamp(0.0, 255.0) as u8;
             out[idx + 1] = pre_g.round().clamp(0.0, 255.0) as u8;
@@ -388,7 +375,7 @@ fn render_liquid_pixels(src: &Bitmap, overlay: (f32, f32), shape: Shape, liq: &L
     (rw as u32, rh as u32, out)
 }
 
-fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
+fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32, hollow: bool) -> Vec<u8> {
     let half = n as f32 / 2.0;
     let edge = half - reach;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
@@ -400,7 +387,9 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
             // A wide soft fall-off plus a tight contact shadow.
             let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
             let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
-            let a = ((soft + tight) * strength).clamp(0.0, 1.0);
+            // Keep the centre clear even when the lens has no frame yet or is disabled.
+            let mask = if hollow { (d + 0.5).clamp(0.0, 1.0) * 0.55 } else { 1.0 };
+            let a = ((soft + tight) * strength * mask).clamp(0.0, 1.0);
             out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
         }
     }
@@ -422,7 +411,6 @@ struct LiquidCache {
     overlay: (f32, f32),
     scale: f32,
     dark: bool,
-    bevel_only: bool,
     last_key: Option<(i32, i32, i32, i32, i32)>,
 }
 
@@ -593,7 +581,6 @@ impl Glass {
             let mut gl_slot = self.gpu_lens.borrow_mut();
             if gl_slot.is_none() {
                 if let Ok(gl) = crate::liquid_gpu::GpuLens::new(&self.gfx.compositor, gpu, shape.rect.w as u32, shape.rect.h as u32) {
-                    gl.visual.SetOpacity(cache.params.intensity)?;
                     let _ = gl.visual.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?);
                     let _ = gl.visual.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?);
                     let _ = self.backdrop.Parent()?.Children()?.InsertAbove(&gl.visual, &self.lens.visual);
@@ -601,7 +588,7 @@ impl Glass {
                 }
             }
             if let Some(gl) = gl_slot.as_mut() {
-                if gl.render(wall, cache.overlay, shape, &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
+                if gl.render(wall, cache.overlay, shape, &cache.params, cache.scale, cache.dark).is_ok() {
                     let _ = gl.visual.SetIsVisible(true);
                     let _ = self.lens.visual.SetIsVisible(false);
                     rendered_gpu = true;
@@ -612,7 +599,7 @@ impl Glass {
             if let Some(gl) = self.gpu_lens.borrow().as_ref() {
                 let _ = gl.visual.SetIsVisible(false);
             }
-            let (pw, ph, px) = render_liquid_pixels(wall, cache.overlay, shape, &cache.params, cache.scale, cache.dark, cache.bevel_only);
+            let (pw, ph, px) = render_liquid_preview(wall, cache.overlay, shape, &cache.params, cache.scale, cache.dark);
             self.lens.paint(pw as f32, ph as f32, 1.0, |p| p.raw(pw, ph, &px))?;
             self.lens.stretch()?;
             self.lens.visual.SetIsVisible(true)?;
@@ -675,11 +662,7 @@ impl Glass {
         cache.params = params;
         cache.last_key = None;
         drop(slot);
-        self.lens.visual.SetOpacity(params.intensity)?;
-        if let Some(gl) = self.gpu_lens.borrow().as_ref() {
-            gl.visual.SetOpacity(params.intensity)?;
-        }
-        let _ = self.apply_liquid_rim(params.border * params.intensity);
+        let _ = self.apply_liquid_rim(params.border);
         if self.visible() {
             let cur = self.shape(Instant::now());
             let _ = self.bake_liquid(cur, true);
@@ -773,11 +756,6 @@ impl Glass {
             self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
         }
 
-        let mix = s.liquid.map_or(1.0, |liq| liq.intensity);
-        self.lens.visual.SetOpacity(mix)?;
-        if let Some(gl) = self.gpu_lens.borrow().as_ref() {
-            gl.visual.SetOpacity(mix)?;
-        }
         // Update the optical Liquid Glass lens layer.
         if let Some(liq) = s.liquid {
             if matches!(s.backdrop, Backdrop::Solid) {
@@ -785,7 +763,7 @@ impl Glass {
                 self.release_lens();
             } else {
                 let ov = self.rim.Size()?;
-                self.liquid_cache.replace(Some(LiquidCache { params: liq, wall: s.raw_wall.clone(), overlay: (ov.X, ov.Y), scale: s.scale, dark: s.dark, bevel_only: s.live_mode, last_key: None }));
+                self.liquid_cache.replace(Some(LiquidCache { params: liq, wall: s.raw_wall.clone(), overlay: (ov.X, ov.Y), scale: s.scale, dark: s.dark, last_key: None }));
                 let cur = self.shape(Instant::now());
                 let _ = self.bake_liquid(cur, true);
             }
@@ -813,7 +791,7 @@ impl Glass {
         let shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
         if let Some(liq) = s.liquid {
             self.sheen.SetIsVisible(false)?;
-            let _ = self.apply_liquid_rim(liq.border * liq.intensity);
+            let _ = self.apply_liquid_rim(liq.border);
         } else {
             self.rim.SetIsVisible(true)?;
             self.sheen.SetIsVisible(false)?;
@@ -829,7 +807,8 @@ impl Glass {
         if let Some(brush) = &s.shadow {
             let r = s.shadow_reach;
             self.shadow.SetBrush(brush)?;
-            self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
+            let drop_y = if s.liquid.is_some() { 0.0 } else { (r * 0.18).round() };
+            self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {drop_y}, 0)")))?)?;
             self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)?;
             self.shadow.SetIsVisible(true)
         } else {

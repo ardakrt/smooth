@@ -98,7 +98,7 @@ cbuffer GlassParams : register(b0) {
     float  intensity;
     float  splay;
     float  dark;
-    float  bevelOnly;
+    float  padding;
     float  hasFrost;
     float  border;
 };
@@ -144,14 +144,12 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
     float2 screenUV = (rectPos + uv * rectSize) / max(overlaySize, 1.0);
     float2 invOv = 1.0 / max(overlaySize, 1.0);
-    float useBevelOnly = (bevelOnly > 0.5 && hasFrost < 0.5) ? 1.0 : 0.0;
     // Gradual linear ramp from crystal-clear sharp image into the blurred buffer so moving
     // Frost off 0 never snaps suddenly from sharp to fully frosted.
     float frostMix = (hasFrost > 0.5) ? saturate(frostT * 3.0) : 0.0;
 
     // Fast path for flat interior pixels well inside the bevel.
     if (d < -depthPx - 3.5) {
-        if (useBevelOnly > 0.5) return float4(0.0, 0.0, 0.0, 0.0);
         float2 clampedUV = clamp(screenUV, 0.0, 1.0);
         float3 col = srcTex.SampleLevel(linSamp, clampedUV, 0).rgb;
         if (frostMix > 0.0 && frostMix < 1.0) {
@@ -218,13 +216,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float rimA = saturate(borderBand * (baseRim + (0.85 * spec + 0.65 * opp) * border) + fresnel * 0.10 * border);
 
     float edgeAA = saturate(0.5 - d);
-    float lensA = (useBevelOnly > 0.5)
-        ? saturate(pow(max(1.0 - u, 0.0), 0.88) * (0.90 + 0.10 * splay))
-        : 1.0;
-
-    float outA = (rimA + lensA * (1.0 - rimA)) * edgeAA;
-    float3 preRGB = (float3(1.0, 1.0, 1.0) * rimA + col * lensA * (1.0 - rimA)) * edgeAA;
-    return float4(preRGB, outA);
+    return float4(lerp(col, float3(1.0, 1.0, 1.0), rimA) * edgeAA, edgeAA);
 }
 "#;
 
@@ -251,7 +243,7 @@ struct GlassCb {
     intensity: f32,
     splay: f32,
     dark: f32,
-    bevel_only: f32,
+    _padding: f32,
     has_frost: f32,
     border: f32,
 }
@@ -443,9 +435,9 @@ impl LiquidGpu {
             let mut srv = None;
             unsafe { self.device.CreateShaderResourceView(&sharp_tex, None, Some(&mut srv))? };
             let sharp_srv = srv.ok_or_else(Error::empty)?;
-            // Half-res blur target preserves fine softness at low frost while staying fast & light.
-            let blur_w = (wall.w / 2).max(16);
-            let blur_h = (wall.h / 2).max(16);
+            // Only diffusion uses quarter resolution. The sharp texture, rim and UI stay native.
+            let blur_w = (wall.w / 4).max(16);
+            let blur_h = (wall.h / 4).max(16);
             self.screens.insert(key, ScreenTex { w: wall.w, h: wall.h, sharp_tex, sharp_srv, blur_w, blur_h, blur: None, last_wall: None, last_frost_q: -1 });
         }
 
@@ -488,8 +480,7 @@ impl LiquidGpu {
                 self.ctx.PSSetConstantBuffers(0, Some(&[Some(self.blur_cb.clone())]));
                 self.ctx.OMSetBlendState(None, None, u32::MAX);
 
-                // Strictly linear two-pass H->V Gaussian blur on half-res texture with NO minimum
-                // clamp floor so frost ramps smoothly from subtle softness (1) to silky diffusion (24).
+                // Four separable passes, with a radius proportional to the frost slider.
                 let inv_w = 1.0 / entry.blur_w as f32;
                 let inv_h = 1.0 / entry.blur_h as f32;
                 let s = frost_t * scale;
@@ -562,7 +553,7 @@ impl GpuLens {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn render(&mut self, wall: &Rc<Bitmap>, overlay: (f32, f32), shape: Shape, liq: &Liquid, scale: f32, dark: bool, bevel_only: bool) -> Result<()> {
+    pub fn render(&mut self, wall: &Rc<Bitmap>, overlay: (f32, f32), shape: Shape, liq: &Liquid, scale: f32, dark: bool) -> Result<()> {
         let rw = (shape.rect.w.round() as u32).clamp(4, 3840);
         let rh = (shape.rect.h.round() as u32).clamp(4, 2160);
         let mut g = self.gpu.borrow_mut();
@@ -603,7 +594,7 @@ impl GpuLens {
                 intensity: (liq.light_intensity / 100.0).clamp(0.0, 1.0),
                 splay: (liq.splay / 100.0).clamp(0.0, 1.0),
                 dark: if dark { 1.0 } else { 0.0 },
-                bevel_only: if bevel_only { 1.0 } else { 0.0 },
+                _padding: 0.0,
                 has_frost: if has_frost { 1.0 } else { 0.0 },
                 border: (liq.border / 100.0).clamp(0.0, 1.0),
             };

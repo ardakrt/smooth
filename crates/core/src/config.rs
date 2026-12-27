@@ -197,7 +197,7 @@ pub struct Look {
     pub shadow_opacity: f32,
     /// Blur radius for wallpaper backdrop and blur mode (0 – 24).
     pub blur: u32,
-    /// Overall optical layer mix, independent of tint and individual lens settings.
+    /// Overall optical strength, independent of tint and individual lens settings.
     pub glass_intensity: f32,
     /// Liquid Glass refraction strength (0 – 100).
     pub glass_refraction: f32,
@@ -434,14 +434,14 @@ impl Default for Look {
             shadow_opacity: 1.0,
             blur: 9,
             glass_intensity: 75.0,
-            glass_refraction: 68.0,
-            glass_depth: 38.0,
-            glass_dispersion: 48.0,
-            glass_frost: 0.0,
+            glass_refraction: 48.0,
+            glass_depth: 11.0,
+            glass_dispersion: 10.0,
+            glass_frost: 21.0,
             glass_light_angle: -45.0,
             glass_light_intensity: 54.0,
             glass_splay: 76.0,
-            glass_border: 0.0,
+            glass_border: 35.0,
             accent: String::new(),
             logo: String::new(),
             font: String::new(),
@@ -683,14 +683,14 @@ impl Config {
         self.look.blur = self.look.blur.min(24);
         let clamp = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
         self.look.glass_intensity = clamp(self.look.glass_intensity, 0.0, 100.0, 75.0);
-        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 68.0);
-        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 38.0);
-        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 48.0);
-        self.look.glass_frost = clamp(self.look.glass_frost, 0.0, 24.0, 0.0);
+        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 48.0);
+        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 11.0);
+        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 10.0);
+        self.look.glass_frost = clamp(self.look.glass_frost, 0.0, 24.0, 21.0);
         self.look.glass_light_angle = clamp(self.look.glass_light_angle, -180.0, 180.0, -45.0);
         self.look.glass_light_intensity = clamp(self.look.glass_light_intensity, 0.0, 100.0, 54.0);
         self.look.glass_splay = clamp(self.look.glass_splay, 0.0, 100.0, 76.0);
-        self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 0.0);
+        self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 35.0);
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
