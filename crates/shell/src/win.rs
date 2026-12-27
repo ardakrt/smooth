@@ -375,7 +375,14 @@ pub fn host() -> Result<isize> {
         let _ = RegisterPowerSettingNotification(h.into(), &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
         // Another instance may run without our rights, or with more.
-        let _ = ChangeWindowMessageFilterEx(h, call_message(), MSGFLT_ALLOW, None);
+        // When Smooth runs elevated (via scheduled task), Explorer runs at Medium integrity,
+        // so explicitly allow its shell-hook and TaskbarCreated broadcasts through UIPI.
+        let [shell, explorer, call] = IDS.get();
+        for msg in [shell, explorer, call] {
+            if msg != 0 {
+                let _ = ChangeWindowMessageFilterEx(h, msg, MSGFLT_ALLOW, None);
+            }
+        }
         smooth_platform::clipboard::watch(id(h));
         Ok(id(h))
     }
@@ -402,6 +409,8 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
             // Neither shows up in Win+Tab, and "show desktop" leaves them alone.
             let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
         }
+        // Allow Explorer's AppBar notifications (`ABN_FULLSCREENAPP`, `ABN_POSCHANGED`) when Smooth runs elevated.
+        let _ = ChangeWindowMessageFilterEx(show, STRIP, MSGFLT_ALLOW, None);
         Ok((id(show), id(input)))
     }
 }

@@ -71,17 +71,37 @@ impl Window {
 }
 
 impl Plan {
-    /// The one number that stands for the whole plan.
-    pub fn main(&self, which: Number, now: i64) -> Option<Window> {
+    fn whole(&self, now: i64) -> Vec<Window> {
         // A limit on everything says more than one on a single model.
         let whole: Vec<_> = self.windows.iter().filter(|w| w.label.is_empty()).collect();
         let from = if whole.is_empty() { self.windows.iter().collect() } else { whole };
-        let from = from.into_iter().map(|w| w.current(now));
+        from.into_iter().map(|w| w.current(now)).collect()
+    }
+    /// The one number that stands for the whole plan.
+    pub fn main(&self, which: Number, now: i64) -> Option<Window> {
+        let from = self.whole(now).into_iter();
         match which {
             Number::Fullest => from.max_by(|a, b| a.used.total_cmp(&b.used)),
             Number::Session => from.min_by_key(|w| w.length),
             Number::Week => from.min_by_key(|w| (w.length - 7 * DAY).abs()),
         }
+    }
+    /// Outer (week/longer) and inner (session/shorter) windows for dual rings.
+    pub fn dual(&self, now: i64) -> Option<(Window, Option<Window>)> {
+        let mut from = self.whole(now);
+        if from.is_empty() {
+            return None;
+        }
+        let outer_i = from
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.length > DAY)
+            .min_by_key(|(_, w)| (w.length - 7 * DAY).abs())
+            .map(|(i, _)| i)
+            .or_else(|| from.iter().enumerate().max_by_key(|(_, w)| w.length).map(|(i, _)| i))?;
+        let outer = from.remove(outer_i);
+        let inner = from.into_iter().min_by_key(|w| w.length);
+        Some((outer, inner))
     }
 }
 
@@ -150,6 +170,56 @@ fn moment(v: &Value) -> Option<i64> {
         t -= if z.starts_with('-') { -away } else { away };
     }
     Some(t)
+}
+
+/// Preserve any rate-limit window from a previous Claude Code status line reading that the new one omitted.
+pub fn claude_keep(prev: Option<&str>, next: &str) -> String {
+    let Ok(mut new_v) = serde_json::from_str::<Value>(next) else { return next.into() };
+    let Some(old_limits) = prev.and_then(|s| serde_json::from_str::<Value>(s).ok()).and_then(|v| v.get("rate_limits").and_then(Value::as_object).cloned()) else {
+        return next.into();
+    };
+    if let Some(new_limits) = new_v.get_mut("rate_limits").and_then(Value::as_object_mut) {
+        for (k, v) in old_limits {
+            if !new_limits.contains_key(&k) {
+                new_limits.insert(k, v);
+            }
+        }
+    }
+    serde_json::to_string(&new_v).unwrap_or_else(|_| next.into())
+}
+
+/// Output of `agy usage --json` from the Google Antigravity CLI.
+pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let groups = v.pointer("/command/data/groups")?.as_array()?;
+    let mut windows = vec![];
+    for (gi, g) in groups.iter().enumerate() {
+        let gname = g.get("name").and_then(Value::as_str).unwrap_or_default();
+        let short = gname.strip_suffix(" models").or_else(|| gname.strip_suffix(" Models")).unwrap_or(gname);
+        let Some(buckets) = g.get("buckets").and_then(Value::as_array) else { continue };
+        let mut group_wins = vec![];
+        for b in buckets {
+            let Some(rem) = num(b, &["remaining_fraction", "remainingFraction"]) else { continue };
+            let win_kind = b.get("window").and_then(Value::as_str).unwrap_or_default();
+            let (length, kind_label) = match win_kind {
+                "5h" => (5 * 3600, "5h"),
+                "weekly" => (7 * DAY, "Week"),
+                _ => (0, b.get("name").and_then(Value::as_str).unwrap_or_default()),
+            };
+            let label = if gi == 0 {
+                String::new()
+            } else if short.is_empty() {
+                kind_label.into()
+            } else {
+                format!("{short} · {kind_label}")
+            };
+            group_wins.push(Window { label, used: ((1.0 - rem) * 100.0).clamp(0.0, 100.0) as f32, resets_at: b.get("reset_time").and_then(moment).unwrap_or(0), length });
+        }
+        // Session (5h) before weekly, matching Claude and Codex.
+        group_wins.sort_by_key(|w| w.length);
+        windows.extend(group_wins);
+    }
+    (!windows.is_empty()).then(|| Plan { id: "antigravity".into(), name: "Antigravity".into(), maker: "Antigravity".into(), windows, seen, spare: 0 })
 }
 
 /// What Claude Code passes to a status line command on stdin.

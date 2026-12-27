@@ -201,6 +201,70 @@ pub fn pid(h: HWND) -> u32 {
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
+fn is_desktop_class(cls: &str) -> bool {
+    matches!(cls, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+/// Whether a window handle belongs to the Windows desktop shell surface (Progman, WorkerW, or Explorer's taskbar).
+pub fn is_desktop(h: isize) -> bool {
+    h != 0 && is_desktop_class(&class(hwnd(h)))
+}
+fn desktop_covers_rect(cls: &str, win_rect: RECT, mon_rect: RECT, mon_match: bool) -> bool {
+    if !is_desktop_class(cls) {
+        return false;
+    }
+    if matches!(cls, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        return mon_match;
+    }
+    mon_match || (win_rect.left < mon_rect.right && win_rect.right > mon_rect.left && win_rect.top < mon_rect.bottom && win_rect.bottom > mon_rect.top)
+}
+/// Whether a desktop foreground window covers `monitor` (e.g. after `Win+D` on single or multi-monitor setups).
+pub fn desktop_covers_monitor(h: isize, monitor: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    unsafe {
+        let w = hwnd(h);
+        let cls = class(w);
+        if !is_desktop_class(&cls) {
+            return false;
+        }
+        let mon_match = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize == monitor;
+        let mut wr = RECT::default();
+        if GetWindowRect(w, &mut wr).is_err() {
+            return mon_match;
+        }
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(HMONITOR(monitor as _), &mut mi).as_bool() {
+            return mon_match;
+        }
+        desktop_covers_rect(&cls, wr, mi.rcMonitor, mon_match)
+    }
+}
+/// Whether the interactive desktop icons layer (`Progman`/`WorkerW` containing `SHELLDLL_DefView`)
+/// sits above `target` in Z-order — as Windows places it on `Win+D` even if a borderless fullscreen
+/// window has not yet been minimized. Ignores background wallpaper `WorkerW` windows.
+pub fn desktop_above(target: isize) -> bool {
+    if target == 0 {
+        return false;
+    }
+    unsafe {
+        let mut cur = GetWindow(hwnd(target), GW_HWNDPREV);
+        for _ in 0..256 {
+            let Ok(w) = cur else { break };
+            if w.is_invalid() {
+                break;
+            }
+            if IsWindowVisible(w).as_bool() {
+                let cls = class(w);
+                if matches!(cls.as_str(), "Progman" | "WorkerW") && FindWindowExW(Some(w), None, w!("SHELLDLL_DefView"), None).is_ok() {
+                    return true;
+                }
+            }
+            cur = GetWindow(w, GW_HWNDPREV);
+        }
+        false
+    }
+}
 pub fn activate(h: isize) {
     unsafe {
         let w = hwnd(h);
@@ -713,6 +777,22 @@ mod tests {
         assert!(!bubble_size(screen, screen), "Task View");
         assert!(!bubble_size(RECT { left: 2200, top: 300, right: 3500, bottom: 700 }, screen), "Alt+Tab");
         assert!(!bubble_size(RECT::default(), screen));
+    }
+    #[test]
+    fn desktop_window_detection_and_coverage() {
+        assert!(is_desktop_class("Progman"));
+        assert!(is_desktop_class("WorkerW"));
+        assert!(is_desktop_class("Shell_TrayWnd"));
+        assert!(is_desktop_class("Shell_SecondaryTrayWnd"));
+        assert!(!is_desktop_class("Chrome_WidgetWin_1"));
+        let mon1 = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let mon2 = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        let virtual_desk = RECT { left: 0, top: 0, right: 3840, bottom: 1080 };
+        assert!(desktop_covers_rect("WorkerW", virtual_desk, mon1, true));
+        assert!(desktop_covers_rect("WorkerW", virtual_desk, mon2, false));
+        assert!(!desktop_covers_rect("WorkerW", mon1, mon2, false));
+        assert!(desktop_covers_rect("Shell_TrayWnd", mon1, mon1, true));
+        assert!(!desktop_covers_rect("Shell_TrayWnd", virtual_desk, mon2, false));
     }
     #[test]
     fn click_through_and_overlay_styles() {

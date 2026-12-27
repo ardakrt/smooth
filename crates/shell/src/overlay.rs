@@ -8,7 +8,7 @@ use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Liquid, Thumbs};
 use smooth_core::config::{BarAlign, Edge, Island};
 use smooth_core::{color::Color, rect, Rect};
 use smooth_motion::Motion;
@@ -216,7 +216,7 @@ impl Overlay {
             bars,
             panels,
             touch,
-            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
+            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st).0, Self::shadow(st).1, Self::frost_blur(st), Self::liquid(st), None, st.pal.dark)?,
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -249,12 +249,29 @@ impl Overlay {
         win::visible(input, true);
         Ok(o)
     }
-    fn shadow(st: &State) -> f32 {
-        if st.pal.dark {
-            1.0
-        } else {
-            0.55
+    fn shadow(st: &State) -> (f32, f32) {
+        if !st.cfg.look.shadow {
+            return (0.0, 0.0);
         }
+        let base = if st.pal.dark { 1.0 } else { 0.55 };
+        (base * st.cfg.look.shadow_opacity, st.cfg.look.shadow_radius)
+    }
+    fn frost_blur(st: &State) -> f32 {
+        (st.cfg.look.blur as f32 / 9.0) * 20.4
+    }
+    pub(crate) fn liquid(st: &State) -> Option<Liquid> {
+        let l = &st.cfg.look;
+        (st.look.transparency && l.glass != smooth_core::config::Glass::Solid && !st.force_blur && l.material == smooth_core::config::Material::Glass).then_some(Liquid {
+            intensity: l.glass_intensity / 100.0,
+            refraction: l.glass_refraction,
+            depth: l.glass_depth,
+            dispersion: l.glass_dispersion,
+            frost: l.glass_frost,
+            light_angle: l.glass_light_angle,
+            light_intensity: l.glass_light_intensity,
+            splay: l.glass_splay,
+            border: l.glass_border,
+        })
     }
     /// Pixels of the window as units of the interface.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
@@ -266,7 +283,7 @@ impl Overlay {
     }
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
-    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>, raw_wall: Option<&Rc<Bitmap>>) -> Result<()> {
         let backdrop = match wall {
             _ if solid => Backdrop::Solid,
             Some(b) => {
@@ -280,7 +297,10 @@ impl Overlay {
             None => Backdrop::Live,
         };
         self.strip_fill.color(&self.gfx, Self::strip_color(st))?;
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
+        let (strength, radius) = Self::shadow(st);
+        let liquid = Self::liquid(st);
+        let raw = liquid.and_then(|_| raw_wall.cloned().or_else(|| st.wallpaper.clone()));
+        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, strength, radius, Self::frost_blur(st), liquid, raw, st.pal.dark)?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
@@ -290,6 +310,34 @@ impl Overlay {
         }
         self.target = None;
         Ok(())
+    }
+
+    /// Updates only the live Liquid Glass lens texture without repainting UI content or scroll state.
+    pub fn update_glass(&mut self, raw: &Rc<Bitmap>) {
+        if self.style.liquid.is_none() || self.side == Side::Gone {
+            return;
+        }
+        for (i, s) in &self.bar {
+            if self.side.shows(*i) && s.glass.visible() {
+                let _ = s.glass.update_raw_wall(raw.clone());
+            }
+        }
+        for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten() {
+            if s.glass.visible() {
+                let _ = s.glass.update_raw_wall(raw.clone());
+            }
+        }
+    }
+
+    /// Updates only Liquid Glass tuning sliders without rebuilding brushes or repainting UI content.
+    pub fn update_liquid(&mut self, liq: Liquid) {
+        if self.style.liquid.is_none() {
+            return;
+        }
+        self.style.liquid = Some(liq);
+        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten()) {
+            let _ = s.glass.update_liquid(liq);
+        }
     }
 
     /// Keep maximised windows off the bar.
@@ -631,7 +679,14 @@ impl Overlay {
         let list = self.wanted_pictures();
         let now = Instant::now();
         let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
-        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover().max(there) };
+        let is_switcher = self.sheet.as_ref().is_some_and(|s| s.what == What::Switcher);
+        let delay = if is_switcher {
+            Duration::ZERO
+        } else if self.sheet.is_some() {
+            motion.content_out() / 2
+        } else {
+            motion.popover().max(there)
+        };
         match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
             ThumbPlan::Clear => {
                 self.thumbs.clear();
@@ -993,6 +1048,18 @@ impl Overlay {
             win::visible(self.show, false);
         }
         soon(self.hide_at);
+        if self.style.liquid.is_some() {
+            for (_, s) in &self.bar {
+                if let Ok(t) = s.glass.tick(now) {
+                    soon(t);
+                }
+            }
+            for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten() {
+                if let Ok(t) = s.glass.tick(now) {
+                    soon(t);
+                }
+            }
+        }
         next
     }
     pub fn raise(&self) {

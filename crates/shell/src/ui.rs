@@ -27,6 +27,9 @@ pub mod g {
     pub const PAUSE: char = '\u{F8AE}';
     pub const NEXT: char = '\u{F8AD}';
     pub const PREV: char = '\u{F8AC}';
+    pub const SHUFFLE: char = '\u{E8B1}';
+    pub const REPEAT: char = '\u{E8EE}';
+    pub const REPEAT_ONE: char = '\u{E8ED}';
     pub const BELL: char = '\u{EA8F}';
     pub const CALENDAR: char = '\u{E787}';
     pub const ADD: char = '\u{E710}';
@@ -139,6 +142,7 @@ pub enum Drawn {
     /// Draw the badge in the same layer so it travels with the icon.
     App(Option<Rc<Bitmap>>, String, Option<Badge>),
     Dot(Color),
+    Logo(Rc<Bitmap>),
     /// The mark of Start.
     Mark,
 }
@@ -154,6 +158,7 @@ impl PartialEq for Drawn {
                         _ => false,
                     }
             }
+            (Drawn::Logo(a), Drawn::Logo(b)) => Rc::ptr_eq(a, b),
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
@@ -440,6 +445,7 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
                 draw_badge(p, c, *b, icon);
             }
         }
+        Drawn::Logo(b) => p.image_fit(b, r, 1.0),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         // Four drops around a point.
         Drawn::Mark => {

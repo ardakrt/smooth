@@ -42,7 +42,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
     if st.visible_track().is_some() {
-        y += 116.0 + 10.0;
+        y += if st.lyric().is_some() { 140.0 } else { 116.0 } + 10.0;
     }
     if h.timer {
         y += 52.0 + 10.0;
@@ -79,7 +79,7 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if st.visible_track().is_some() {
-        media(ui, a.cut_top(116.0));
+        media(ui, a.cut_top(if st.lyric().is_some() { 140.0 } else { 116.0 }));
         a.cut_top(10.0);
     }
     if h.timer {
@@ -175,10 +175,13 @@ fn media(ui: &mut Ui, r: Rect) {
         let s = ui.spot(hit, tr("Open"), 8.0, act);
         s.detail = t.title.clone();
     }
+    if let Some(line) = st.lyric() {
+        ui.text(line, rect(a.x, a.y + 2.0, a.w, 20.0), 13.0, 600, tint);
+    }
     let mut keys = a.cut_bottom(32.0);
     let now = t.now();
     if t.duration > 0.0 {
-        let line = rect(a.x, a.y + 3.0, a.w, 14.0);
+        let line = rect(a.x, a.y + if st.lyric().is_some() { 27.0 } else { 3.0 }, a.w, 14.0);
         let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
         let v = (now / t.duration) as f32;
         ui.p.fill(bar, 2.0, c.track);
@@ -194,8 +197,35 @@ fn media(ui: &mut Ui, r: Rect) {
         ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
         ui.right(&countdown(t.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
     }
-    use smooth_platform::media::Cmd;
-    transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    use smooth_platform::media::{Cmd, Repeat};
+    if t.can_shuffle || t.can_repeat {
+        let m = keys.center(196.0, 32.0);
+        let [sh, p, k, n, rp] = [0.0, 42.0, 82.0, 122.0, 164.0].map(|x| rect(m.x + x, m.y, 32.0, 32.0));
+        if t.can_shuffle {
+            let col = if t.shuffle { tint } else { c.dim };
+            ui.p.icon(g::SHUFFLE, sh, 13.5, col);
+            ui.spot(sh, tr("Shuffle"), 16.0, Act::Media(Cmd::Shuffle));
+        }
+        if t.can_prev {
+            ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(Cmd::Prev));
+        }
+        ui.p.circle(k.cx(), k.cy(), 16.0, c.text);
+        let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
+        ui.p.icon(if t.playing { g::PAUSE } else { g::PLAY }, k, 14.0, ink);
+        ui.spot(k, if t.playing { tr("Pause") } else { tr("Play") }, 16.0, Act::Media(Cmd::Toggle));
+        if t.can_next {
+            ui.icon_button(n, g::NEXT, tr("Next"), Act::Media(Cmd::Next));
+        }
+        if t.can_repeat {
+            let col = if t.repeat != Repeat::Off { tint } else { c.dim };
+            let glyph = if t.repeat == Repeat::One { g::REPEAT_ONE } else { g::REPEAT };
+            let label = if t.repeat == Repeat::One { tr("Repeat one") } else { tr("Repeat") };
+            ui.p.icon(glyph, rp, 13.5, col);
+            ui.spot(rp, label, 16.0, Act::Media(Cmd::Repeat));
+        }
+    } else {
+        transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    }
 }
 
 pub(super) fn transport_keys(

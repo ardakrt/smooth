@@ -21,7 +21,11 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
         return image::load(p, crate::jobs::BIG).ok().or_else(|| apps::preview(p, 256));
     }
     if let Some(p) = key.strip_prefix("wall:") {
-        return image::load(p, 280).ok();
+        let img = if smooth_core::wallpaper_engine::is_project(p) { smooth_platform::wallpaper_engine::preview_of(p).unwrap_or_default() } else { p.to_string() };
+        if img.is_empty() {
+            return None;
+        }
+        return image::load(&img, 280).ok();
     }
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();

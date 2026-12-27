@@ -581,6 +581,18 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::ShadowRadius => self.set(|c| c.look.shadow_radius = (64.0 * v).round()),
+            Slide::ShadowOpacity => self.set(|c| c.look.shadow_opacity = v),
+            Slide::Blur => self.set(|c| c.look.blur = (v * 24.0).round() as u32),
+            Slide::GlassIntensity => self.set(|c| c.look.glass_intensity = (v * 100.0).round()),
+            Slide::GlassRefraction => self.set(|c| c.look.glass_refraction = (v * 100.0).round()),
+            Slide::GlassDepth => self.set(|c| c.look.glass_depth = (4.0 + 56.0 * v).round()),
+            Slide::GlassDispersion => self.set(|c| c.look.glass_dispersion = (v * 100.0).round()),
+            Slide::GlassFrost => self.set(|c| c.look.glass_frost = (v * 48.0).round() * 0.5),
+            Slide::GlassLightAngle => self.set(|c| c.look.glass_light_angle = (-180.0 + 360.0 * v).round()),
+            Slide::GlassLightIntensity => self.set(|c| c.look.glass_light_intensity = (v * 100.0).round()),
+            Slide::GlassSplay => self.set(|c| c.look.glass_splay = (v * 100.0).round()),
+            Slide::GlassBorder => self.set(|c| c.look.glass_border = (v * 100.0).round()),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }

@@ -85,8 +85,15 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     ui.text(sub, a.cut_top(24.0), 13.5, 400, ui.c.dim);
     a.cut_top(18.0);
 }
-/// The mark of the app: four drops around a point.
+/// The mark of the app: a custom logo if chosen, otherwise four drops around a point.
 pub fn mark(ui: &Ui, r: Rect) {
+    let logo = &ui.st.cfg.look.logo;
+    if !logo.is_empty() {
+        if let Some(b) = ui.st.icon(&format!("{}{logo}", crate::icons::FACE)) {
+            ui.p.image_fit(&b, r, 1.0);
+            return;
+        }
+    }
     let c = ui.c;
     let (s, gap) = (r.w * 0.46, r.w * 0.08);
     for (i, col) in [c.accent, c.accent.mix(c.text, 0.55), c.accent.mix(c.text, 0.55), c.accent].into_iter().enumerate() {

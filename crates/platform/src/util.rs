@@ -264,6 +264,19 @@ pub fn monitor_at(x: i32, y: i32) -> isize {
     unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST).0 as isize }
 }
 
+pub fn refresh_rate(device: Option<&str>) -> u32 {
+    unsafe {
+        let mut dm = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let name = device.map(HSTRING::from);
+        let ptr = name.as_ref().map_or(PCWSTR::null(), |s| PCWSTR(s.as_ptr()));
+        if EnumDisplaySettingsW(ptr, ENUM_CURRENT_SETTINGS, &mut dm).as_bool() && dm.dmDisplayFrequency >= 24 {
+            dm.dmDisplayFrequency.max(60)
+        } else {
+            60
+        }
+    }
+}
+
 /// Open anything the shell can open: a path, a link, `ms-settings:` pages.
 pub fn open(target: &str) -> bool {
     run(target, "", false)

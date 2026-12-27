@@ -154,6 +154,14 @@ impl List<'_, '_, '_> {
         self.ui.p.icon(g::DOWN, rect(r.right() - 30.0, r.y, 20.0, r.h), 12.0, self.ui.c.dim);
         self.ui.button(r.inset(0.0, 0.0), None, label, Kind::Normal, Act::Open(What::Menu(menu))).detail = title.into();
     }
+    fn collapse(&mut self, title: &str, sub: &str, open: bool, act: Act) {
+        if let Some(r) = self.card(title, sub, 28.0) {
+            let q = r.inset(ROW_PAD, 0.0);
+            let ch = if open { g::DOWN } else { g::RIGHT };
+            self.ui.p.icon(ch, rect(q.right() - 18.0, q.cy() - 9.0, 18.0, 18.0), 13.0, self.ui.c.dim);
+            self.ui.spot(r, title, ROW_RADIUS, act);
+        }
+    }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
         if let Some(q) = self.row(title, sub, w) {
@@ -201,6 +209,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Custom => tr("Custom widgets"),
     }
 }
 
@@ -222,6 +231,9 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+            l.toggle(tr("Switch Glass to Blur in fullscreen"), tr("Uses lighter Blur and prunes memory when a game or fullscreen app is active"), cfg.games.blur_in_fullscreen, |c| {
+                c.games.blur_in_fullscreen ^= true
+            });
         }
         Page::Look => {
             l.section(tr("Glass"));
@@ -231,15 +243,77 @@ fn rows(l: &mut List, p: Page) {
                 tr("Live blurs what is behind; wallpaper costs less"),
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
+            let mat_items = [
+                (tr("Blur").to_string(), cfg.look.material == Material::Blur, Act::Set(Rc::new(|c: &mut Config| c.look.material = Material::Blur))),
+                ("Liquid Glass".to_string(), cfg.look.material == Material::Glass, if cfg.look.material == Material::Glass { Act::None } else { Act::Open(What::Menu(Menu::GlassWarning)) }),
+            ];
+            l.choose(
+                tr("Material"),
+                if cfg.look.material == Material::Glass { tr("Liquid Glass with bevel refraction, dispersion and directional light") } else { tr("Classic frosted blur surface") },
+                &mat_items,
+            );
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
+            if cfg.look.material == Material::Glass {
+                let amount = smooth_core::i18n::percent(cfg.look.glass_intensity.round() as u32);
+                if let Some(q) = l.row(tr("Glass intensity"), tr("Optical effect without changing the tint"), 254.0) {
+                    let r = rect(q.right() - 246.0, q.cy() - 15.0, 190.0, 30.0);
+                    l.ui.slider(r, cfg.look.glass_intensity / 100.0, None, tr("Glass intensity"), Slide::GlassIntensity);
+                    l.ui.center(&amount, rect(r.right() + 6.0, r.y, 50.0, 30.0), 13.0, 600, l.ui.c.text);
+                }
+                let open = st.glass_open;
+                l.collapse(tr("Liquid Glass options"), tr("Refraction, depth, dispersion, frost, light and splay"), open, Act::ToggleGlassOptions);
+                if open {
+                    for (title, sub, value, slide) in [
+                        (tr("Refraction"), tr("Curved-bevel lens bending"), cfg.look.glass_refraction / 100.0, Slide::GlassRefraction),
+                        (tr("Depth"), tr("Thickness of the refractive edge"), (cfg.look.glass_depth - 4.0) / 56.0, Slide::GlassDepth),
+                        (tr("Dispersion"), tr("RGB chromatic split along the rim"), cfg.look.glass_dispersion / 100.0, Slide::GlassDispersion),
+                        (tr("Frost"), tr("Diffusion blur inside the glass"), cfg.look.glass_frost / 24.0, Slide::GlassFrost),
+                        (tr("Light angle"), tr("Direction of the specular highlight"), (cfg.look.glass_light_angle + 180.0) / 360.0, Slide::GlassLightAngle),
+                        (tr("Light intensity"), tr("Brightness of the rim highlight"), cfg.look.glass_light_intensity / 100.0, Slide::GlassLightIntensity),
+                        (tr("Splay"), tr("Inner bevel sheen spread"), cfg.look.glass_splay / 100.0, Slide::GlassSplay),
+                        (tr("Border"), tr("Hairline rim opacity (0 removes it)"), cfg.look.glass_border / 100.0, Slide::GlassBorder),
+                    ] {
+                        if let Some(q) = l.row(title, sub, 230.0) {
+                            let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                            l.ui.slider(r, value, None, title, slide);
+                        }
+                    }
+                }
+            } else if cfg.look.glass != Glass::Solid {
+                if let Some(q) = l.row(tr("Blur"), tr("Backdrop diffusion radius (0 disables blur)"), 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, cfg.look.blur as f32 / 24.0, None, tr("Blur"), Slide::Blur);
+                }
+            }
+            l.toggle(tr("Shadow"), tr("Soft dark glow behind the bar and panels"), cfg.look.shadow, |c| c.look.shadow ^= true);
+            if cfg.look.shadow {
+                if let Some(q) = l.row(tr("Shadow radius"), tr("How far the shadow spreads and blurs"), 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, cfg.look.shadow_radius / 64.0, None, tr("Shadow radius"), Slide::ShadowRadius);
+                }
+                if let Some(q) = l.row(tr("Shadow opacity"), tr("How dark the shadow is"), 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, cfg.look.shadow_opacity, None, tr("Shadow opacity"), Slide::ShadowOpacity);
+                }
+            }
             accent(l);
+            if cfg.look.logo.is_empty() {
+                l.button("Logo", tr("Replace the Smooth logo with your own image"), tr("Choose…"), Act::ChooseLogo);
+            } else {
+                l.button("Logo", &smooth_platform::util::file_stem(&cfg.look.logo), tr("Original logo"), Act::Set(Rc::new(|c| c.look.logo.clear())));
+            }
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
+            l.pick(
+                tr("Press style"),
+                tr("How app icons respond when pressed"),
+                picks!(cfg.look.press, look.press; tr("Bubbly") => PressStyle::Bubbly, "macOS" => PressStyle::Macos, "Windows" => PressStyle::Windows),
+            );
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
             if !st.look.animations {
@@ -271,6 +345,7 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
+            l.toggle(tr("Mouse battery"), tr("A wireless mouse's charge beside the laptop's, asked of its dongle every few minutes"), cfg.bar.mouse_battery, |c| c.bar.mouse_battery ^= true);
             l.button(tr("Islands"), tr("Visibility, order and greeting"), tr("Arrange islands"), Act::Open(What::Settings(Page::Islands)));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             if cfg.bar.enabled(Island::Disk) {
@@ -298,6 +373,8 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
+            l.toggle(tr("Prefer Spotify"), tr("Follow Spotify when multiple media players are open"), cfg.home.prefer_spotify, |c| c.home.prefer_spotify ^= true);
+            l.toggle(tr("Lyrics"), tr("Synced words from LRCLIB; sends the song title and artist"), cfg.home.lyrics, |c| c.home.lyrics ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
@@ -399,6 +476,11 @@ fn rows(l: &mut List, p: Page) {
             ways.retain(|w| w.1 != Claude::App || st.found.claude);
             l.choose("Claude", sub, &ways.into_iter().map(|(n, c)| (n.to_string(), now == c, Act::Claude(c))).collect::<Vec<_>>());
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            if st.found.antigravity {
+                l.toggle("Antigravity", tr("Reads your limits from the Antigravity CLI"), cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
+            } else {
+                l.row("Antigravity", tr("Not on this PC. Install the Antigravity CLI to read its limits"), 0.0);
+            }
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {
@@ -429,8 +511,18 @@ fn rows(l: &mut List, p: Page) {
             l.pick(
                 tr("How much to show"),
                 tr("A click always shows everything"),
-                picks!(cfg.ai.detail, ai.detail; tr("Only rings") => Detail::Rings, tr("Numbers") => Detail::Numbers, tr("Names too") => Detail::Names),
+                picks!(cfg.ai.detail, ai.detail; tr("Only rings") => Detail::Rings, tr("Numbers") => Detail::Numbers, tr("Names too") => Detail::Names, tr("Accounts") => Detail::Accounts),
             );
+            if cfg.ai.detail == Detail::Accounts {
+                l.pick(
+                    tr("Rings"),
+                    if cfg.ai.rings == Ring::Dual { tr("Outer: week, inner: session") } else { "" },
+                    picks!(cfg.ai.rings, ai.rings; tr("Off") => Ring::Off, tr("Single") => Ring::Single, tr("Dual") => Ring::Dual),
+                );
+                l.toggle(tr("Show logo"), "", cfg.ai.logos, |c| c.ai.logos ^= true);
+                l.toggle(tr("Show name"), "", cfg.ai.names, |c| c.ai.names ^= true);
+                l.toggle(tr("Show percentage"), "", cfg.ai.numbers, |c| c.ai.numbers ^= true);
+            }
             l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
             l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
             let on = cfg.bar.enabled(Island::Ai);
@@ -464,6 +556,16 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
+            l.section(tr("Custom widgets"));
+            if cfg.widgets.is_empty() {
+                l.note(tr("Add [[widgets]] entries to config.toml: name, source (JSON file or https address), path, unit and link. At most twelve, refreshed at most every five minutes."));
+            } else {
+                for w in &cfg.widgets {
+                    l.row(&w.name, &w.source, 0.0);
+                }
+            }
+            let on = cfg.bar.enabled(Island::Custom);
+            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| c.bar.show(Island::Custom, !on))));
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
@@ -521,6 +623,7 @@ fn island_icon(i: Island) -> char {
         Island::ScreenTime => g::TIMER,
         Island::Wallpaper => g::PICTURE,
         Island::ShowDesktop => g::SCREEN,
+        Island::Custom => g::CODE,
     }
 }
 

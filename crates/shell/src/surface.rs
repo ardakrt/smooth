@@ -8,7 +8,7 @@ use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
-use smooth_core::config::Edge;
+use smooth_core::config::{Edge, PressStyle};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
 use std::collections::{BTreeMap, HashMap};
@@ -491,7 +491,7 @@ impl Page {
                     }
                     if fresh {
                         // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
+                        let ground = if matches!(s.draw, Drawn::Mark | Drawn::Logo(_)) { r.h / 2.0 } else { self.ground(cx, r.h) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
@@ -549,14 +549,34 @@ impl Page {
         let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
         let up = if cx.st.cfg.bar.edge == Edge::Bottom { cx.scale } else { -cx.scale };
         let v: Visual = l.visual.cast()?;
+        let press = cx.st.cfg.look.press;
         match p {
             _ if cx.motion.reduced => Ok(()),
-            Poke::Down => scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO),
-            Poke::Up => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
+            Poke::Down => match press {
+                PressStyle::Bubbly => scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO),
+                PressStyle::Macos => scale(&v, None, 0.9, cx.motion.feedback(), Duration::ZERO),
+                PressStyle::Windows => scale(&v, None, 0.86, cx.motion.panel(), Duration::ZERO),
+            },
+            Poke::Up => match press {
+                PressStyle::Bubbly => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
+                PressStyle::Macos => scale(&v, None, 1.0, cx.motion.feedback(), Duration::ZERO),
+                PressStyle::Windows => scale(&v, None, 1.0, cx.motion.panel(), Duration::ZERO),
+            },
+            Poke::Hop(_) if press == PressStyle::Windows => scale(&v, None, 1.0, cx.motion.panel(), Duration::ZERO),
             Poke::Hop(_) if cx.motion.hop().is_zero() => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             // A smaller hop takes less time.
-            Poke::Hop(high) => play::hop(&v, high * up, cx.motion.hop().mul_f32((high / LEAP).sqrt().min(1.0))),
-            Poke::Dip => play::dip(&v, 7.0 * up, cx.motion.bounce()),
+            Poke::Hop(high) => {
+                let dur = cx.motion.hop().mul_f32((high / LEAP).sqrt().min(1.0));
+                match press {
+                    PressStyle::Macos => play::dock_bounce(&v, high * up, dur),
+                    _ => play::hop(&v, high * up, dur),
+                }
+            }
+            Poke::Dip => match press {
+                PressStyle::Bubbly => play::dip(&v, 7.0 * up, cx.motion.bounce()),
+                PressStyle::Macos => play::dip(&v, 3.0 * up, cx.motion.feedback()),
+                PressStyle::Windows => scale(&v, Some(0.92), 1.0, cx.motion.panel(), Duration::ZERO),
+            },
         }
     }
     /// The pictures come out one after another, starting at the pointer. `x` is where that is on the page.

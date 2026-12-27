@@ -20,6 +20,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WallTab {
+    #[default]
+    All,
+    Engine,
+    Windows,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallCmd {
+    Pause,
+    Play,
+    Open,
+}
+
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
@@ -74,6 +89,8 @@ pub enum Menu {
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
     Smooth,
+    /// Warns about GPU usage before switching to Liquid Glass.
+    GlassWarning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +146,18 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    ShadowRadius,
+    ShadowOpacity,
+    Blur,
+    GlassIntensity,
+    GlassRefraction,
+    GlassDepth,
+    GlassDispersion,
+    GlassFrost,
+    GlassLightAngle,
+    GlassLightIntensity,
+    GlassSplay,
+    GlassBorder,
     IconSize,
 }
 
@@ -173,6 +202,7 @@ pub enum Act {
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
+    ChooseLogo,
     ResetIcon(String),
     CloseApp(String),
     EndTask(String),
@@ -226,6 +256,8 @@ pub enum Act {
     TrayMenu(usize),
     SmoothTray,
     Wallpaper(String),
+    WallTab(WallTab),
+    WallEngine(WallCmd),
     ScreenDay(i64),
     Url(String),
     Reveal(String),
@@ -238,6 +270,10 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    /// Confirms enabling Liquid Glass after the resource warning.
+    EnableLiquidGlass,
+    /// Expands or collapses the Liquid Glass tuning sliders in Settings.
+    ToggleGlassOptions,
     Quit,
     RestartExplorer,
 }
@@ -379,8 +415,10 @@ pub struct State {
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
+    pub thumb_failed: RefCell<HashSet<isize>>,
 
     pub track: Option<os::media::Track>,
+    pub lyrics: Option<(String, smooth_core::lyrics::Lyrics)>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
@@ -388,6 +426,8 @@ pub struct State {
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    pub mouse: Option<os::mouse::Mouse>,
+    pub mouse_stale: bool,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -418,10 +458,17 @@ pub struct State {
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
+    pub readings: Vec<smooth_core::widgets::Reading>,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
-    pub wallpapers: Vec<String>,
+    pub wallpapers: Vec<(String, String)>,
+    pub wall_active: Vec<String>,
+    pub wall_recent: Vec<String>,
+    pub wall_engine: bool,
+    pub wall_engine_running: bool,
+    pub wall_paused: bool,
+    pub wall_tab: WallTab,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
 
@@ -445,6 +492,9 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub glass_open: bool,
+    /// Temporarily force Blur material (without changing saved settings) during fullscreen/games.
+    pub force_blur: bool,
 }
 
 impl State {
@@ -472,7 +522,9 @@ impl State {
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
+            thumb_failed: Default::default(),
             track: None,
+            lyrics: None,
             players: vec![],
             cover: None,
             levels: Default::default(),
@@ -480,6 +532,8 @@ impl State {
             mixer: false,
             net: Default::default(),
             battery: None,
+            mouse: None,
+            mouse_stale: false,
             screens: vec![],
             mode: None,
             plans: vec![],
@@ -505,10 +559,17 @@ impl State {
             screen: Default::default(),
             accounts: vec![],
             found: Default::default(),
+            readings: vec![],
             github: vec![],
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
+            wall_active: vec![],
+            wall_recent: vec![],
+            wall_engine: false,
+            wall_engine_running: false,
+            wall_paused: false,
+            wall_tab: WallTab::All,
             recent: vec![],
             timer: None,
             tab: Tab::Stash,
@@ -527,10 +588,66 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            glass_open: false,
+            force_blur: false,
         }
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
+    }
+    /// Current synced lyric line for the active track, when lyrics are enabled.
+    pub fn lyric(&self) -> Option<&str> {
+        if !self.cfg.home.lyrics {
+            return None;
+        }
+        let t = self.track.as_ref()?;
+        let (key, lyr) = self.lyrics.as_ref()?;
+        if *key != smooth_core::lyrics::key(&t.artist, &t.title) {
+            return None;
+        }
+        lyr.at(t.now())
+    }
+    pub fn is_wall_active(&self, path: &str) -> bool {
+        self.wall_active.iter().any(|x| smooth_core::wallpaper_engine::same_path(x, path))
+    }
+    pub fn is_wall_recent(&self, path: &str) -> bool {
+        !self.is_wall_active(path) && self.wall_recent.iter().any(|x| smooth_core::wallpaper_engine::same_path(x, path))
+    }
+    pub fn mark_wall_used(&mut self, path: &str) {
+        self.wall_active.retain(|x| !smooth_core::wallpaper_engine::same_path(x, path));
+        self.wall_active.insert(0, path.to_string());
+        self.wall_recent.retain(|x| !smooth_core::wallpaper_engine::same_path(x, path));
+        self.wall_recent.insert(0, path.to_string());
+        self.wall_recent.truncate(30);
+    }
+    /// Wallpapers visible for the current tab, with active first and recent items directly behind.
+    pub fn shown_wallpapers(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .wallpapers
+            .iter()
+            .filter(|(p, _)| {
+                let engine = smooth_core::wallpaper_engine::is_project(p);
+                if self.wall_engine_running {
+                    return engine;
+                }
+                match self.wall_tab {
+                    WallTab::All => true,
+                    WallTab::Engine => engine,
+                    WallTab::Windows => !engine,
+                }
+            })
+            .cloned()
+            .collect();
+        out.sort_by_key(|(p, _)| {
+            if self.is_wall_active(p) {
+                (0usize, 0usize)
+            } else if let Some(i) = self.wall_recent.iter().position(|x| smooth_core::wallpaper_engine::same_path(x, p)) {
+                (1, i)
+            } else {
+                (2, usize::MAX)
+            }
+        });
+        out
     }
     pub fn h24(&self) -> bool {
         use smooth_core::config::Clock;

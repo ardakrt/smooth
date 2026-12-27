@@ -173,6 +173,12 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             rows
         }
+        Menu::GlassWarning => vec![
+            Some(Item { glyph: QUESTION, label: tr("Liquid Glass uses more GPU & RAM").into(), act: Act::None, bad: false }),
+            None,
+            Some(Item { glyph: g::BRUSH, label: tr("Enable Liquid Glass").into(), act: Act::EnableLiquidGlass, bad: false }),
+            i(g::CLOSE, tr("Cancel"), Act::None),
+        ],
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![

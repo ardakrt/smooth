@@ -7,10 +7,47 @@ use std::time::Instant;
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
+use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::*;
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
+
+/// Whether an SMTC session app ID or executable path belongs to Spotify (desktop or web player).
+pub fn is_spotify(app: &str) -> bool {
+    app.to_ascii_lowercase().contains("spotify")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    pub fn next(self) -> Self {
+        match self {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        }
+    }
+    fn from_win(mode: MediaPlaybackAutoRepeatMode) -> Self {
+        match mode {
+            MediaPlaybackAutoRepeatMode::List => Repeat::All,
+            MediaPlaybackAutoRepeatMode::Track => Repeat::One,
+            _ => Repeat::Off,
+        }
+    }
+    fn to_win(self) -> MediaPlaybackAutoRepeatMode {
+        match self {
+            Repeat::Off => MediaPlaybackAutoRepeatMode::None,
+            Repeat::All => MediaPlaybackAutoRepeatMode::List,
+            Repeat::One => MediaPlaybackAutoRepeatMode::Track,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Track {
@@ -26,6 +63,10 @@ pub struct Track {
     pub can_next: bool,
     pub can_prev: bool,
     pub can_seek: bool,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    pub can_shuffle: bool,
+    pub can_repeat: bool,
     /// How many apps offer something to play.
     pub sources: usize,
 }
@@ -46,8 +87,19 @@ impl PartialEq for Track {
             (a, b) => a.is_none() && b.is_none(),
         };
         same_cover
-            && (&self.app, &self.title, &self.artist, self.playing, self.duration, self.can_next, self.can_prev, self.can_seek, self.sources)
-                == (&o.app, &o.title, &o.artist, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek, o.sources)
+            && self.app == o.app
+            && self.title == o.title
+            && self.artist == o.artist
+            && self.playing == o.playing
+            && self.duration == o.duration
+            && self.can_next == o.can_next
+            && self.can_prev == o.can_prev
+            && self.can_seek == o.can_seek
+            && self.shuffle == o.shuffle
+            && self.repeat == o.repeat
+            && self.can_shuffle == o.can_shuffle
+            && self.can_repeat == o.can_repeat
+            && self.sources == o.sources
             && (self.now() - o.now()).abs() < 1.5
     }
 }
@@ -64,6 +116,9 @@ pub enum Cmd {
     Next,
     Prev,
     Seek(f64),
+    Shuffle,
+    Repeat,
+    PreferSpotify(bool),
     /// Follow the next app that has something to play.
     Other,
     Players,
@@ -207,6 +262,10 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
     let stamp = t.LastUpdatedTime()?.UniversalTime as f64 / TICKS - 11_644_473_600.0;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let age = if playing && stamp > 1e9 { (now - stamp).clamp(0.0, 6.0 * 3600.0) } else { 0.0 };
+    let shuffle = i.IsShuffleActive().and_then(|v| v.Value()).unwrap_or(false);
+    let repeat = i.AutoRepeatMode().and_then(|v| v.Value()).map(Repeat::from_win).unwrap_or(Repeat::Off);
+    let can_shuffle = c.IsShuffleEnabled().unwrap_or(false);
+    let can_repeat = c.IsRepeatEnabled().unwrap_or(false);
     Ok(Track {
         app: s.SourceAppUserModelId()?.to_string(),
         title: song.0.clone(),
@@ -219,6 +278,10 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
         can_next: c.IsNextEnabled()?,
         can_prev: c.IsPreviousEnabled()?,
         can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0,
+        shuffle,
+        repeat,
+        can_shuffle,
+        can_repeat,
         sources,
     })
 }
@@ -240,6 +303,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         }));
         let mut watch: Option<Watch> = None;
         let mut picked: Option<String> = None;
+        let mut prefer_spotify = true;
         let mut song = (String::new(), String::new(), None);
         let mut last: Option<Track> = None;
         let mut cmd = Cmd::Sessions;
@@ -248,6 +312,13 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut sequence = 0;
         let mut all: Vec<Session> = vec![];
         loop {
+            if let Cmd::PreferSpotify(on) = cmd {
+                prefer_spotify = on;
+                if on {
+                    picked = None;
+                }
+                cmd = Cmd::Sessions;
+            }
             if cmd == Cmd::Sessions {
                 all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
                 // A stale preview click must never control a replacement session.
@@ -276,8 +347,25 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 let at = watch.as_ref().and_then(|w| all.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
                 picked = Some(name(&all[(at + 1) % all.len()]));
             }
+            let playing_s = |s: &Session| s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
             if matches!(cmd, Cmd::Sessions | Cmd::Other) || watch.is_none() {
-                let chosen = picked.as_ref().and_then(|p| all.iter().find(|s| name(s) == *p).cloned()).or_else(|| m.GetCurrentSession().ok());
+                let chosen = picked
+                    .as_ref()
+                    .and_then(|p| all.iter().find(|s| name(s) == *p).cloned())
+                    .or_else(|| {
+                        if !prefer_spotify {
+                            return None;
+                        }
+                        let cur = m.GetCurrentSession().ok();
+                        let cur_playing = cur.as_ref().is_some_and(playing_s);
+                        let sp = all.iter().find(|s| is_spotify(&name(s))).cloned()?;
+                        if playing_s(&sp) || !cur_playing {
+                            Some(sp)
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| m.GetCurrentSession().ok());
                 let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c);
                 if !same {
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
@@ -291,6 +379,14 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     Cmd::Next => s.TrySkipNextAsync().map(|_| ()),
                     Cmd::Prev => s.TrySkipPreviousAsync().map(|_| ()),
                     Cmd::Seek(t) => s.TryChangePlaybackPositionAsync((t * TICKS) as i64).map(|_| ()),
+                    Cmd::Shuffle => {
+                        let cur = s.GetPlaybackInfo().and_then(|i| i.IsShuffleActive()).and_then(|v| v.Value()).unwrap_or(false);
+                        s.TryChangeShuffleActiveAsync(!cur).map(|_| ())
+                    }
+                    Cmd::Repeat => {
+                        let cur = s.GetPlaybackInfo().and_then(|i| i.AutoRepeatMode()).and_then(|v| v.Value()).map(Repeat::from_win).unwrap_or(Repeat::Off);
+                        s.TryChangeAutoRepeatModeAsync(cur.next().to_win()).map(|_| ())
+                    }
                     _ => Ok(()),
                 };
                 if cmd == Cmd::Song {
@@ -327,4 +423,18 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         }
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn detects_spotify_and_cycles_repeat() {
+        assert!(is_spotify("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        assert!(is_spotify(r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe"));
+        assert!(!is_spotify("chrome.exe"));
+        assert_eq!(Repeat::Off.next(), Repeat::All);
+        assert_eq!(Repeat::All.next(), Repeat::One);
+        assert_eq!(Repeat::One.next(), Repeat::Off);
+    }
 }

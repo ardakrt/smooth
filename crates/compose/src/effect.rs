@@ -10,22 +10,39 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::*;
 pub enum Value {
     F32(f32),
     U32(u32),
+    Bool(bool),
+    F32Array(Vec<f32>),
 }
 
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
 pub struct Effect {
     id: GUID,
     values: Vec<Value>,
-    source: IGraphicsEffectSource,
+    sources: Vec<IGraphicsEffectSource>,
 }
 
 impl Effect {
     pub fn saturation(source: IGraphicsEffectSource, amount: f32) -> IGraphicsEffect {
-        Effect { id: CLSID_D2D1Saturation, values: vec![Value::F32(amount)], source }.into()
+        Effect { id: CLSID_D2D1Saturation, values: vec![Value::F32(amount)], sources: vec![source] }.into()
     }
     pub fn blur(source: IGraphicsEffectSource, sigma: f32) -> IGraphicsEffect {
         // Deviation, optimisation (balanced), border (hard: no transparent edge creeping in).
-        Effect { id: CLSID_D2D1GaussianBlur, values: vec![Value::F32(sigma), Value::U32(1), Value::U32(1)], source }.into()
+        Effect { id: CLSID_D2D1GaussianBlur, values: vec![Value::F32(sigma), Value::U32(1), Value::U32(1)], sources: vec![source] }.into()
+    }
+    /// Displaces `source` using `map` (R -> X, G -> Y) scaled by `scale` pixels.
+    pub fn displacement_map(source: IGraphicsEffectSource, map: IGraphicsEffectSource, scale: f32) -> IGraphicsEffect {
+        // D2D1_CHANNEL_SELECTOR_R = 0, D2D1_CHANNEL_SELECTOR_G = 1
+        Effect { id: CLSID_D2D1DisplacementMap, values: vec![Value::F32(scale), Value::U32(0), Value::U32(1)], sources: vec![source, map] }.into()
+    }
+    /// Applies a 5×4 color matrix (20 floats in row-major order).
+    pub fn color_matrix(source: IGraphicsEffectSource, matrix: [f32; 20]) -> IGraphicsEffect {
+        // COLOR_MATRIX = 0, ALPHA_MODE = 1 (premultiplied), CLAMP_OUTPUT = 2
+        Effect { id: CLSID_D2D1ColorMatrix, values: vec![Value::F32Array(matrix.to_vec()), Value::U32(1), Value::Bool(false)], sources: vec![source] }.into()
+    }
+    /// Adds two effect outputs (`a + b`, clamped to `[0, 1]`).
+    pub fn add(a: IGraphicsEffectSource, b: IGraphicsEffectSource) -> IGraphicsEffect {
+        // D2D1_ARITHMETICCOMPOSITE_PROP_COEFFICIENTS = 0 ([k1, k2, k3, k4]), CLAMP_OUTPUT = 1
+        Effect { id: CLSID_D2D1ArithmeticComposite, values: vec![Value::F32Array(vec![0.0, 1.0, 1.0, 0.0]), Value::Bool(true)], sources: vec![a, b] }.into()
     }
 }
 
@@ -52,13 +69,15 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
         match self.values.get(i as usize) {
             Some(Value::F32(v)) => PropertyValue::CreateSingle(*v)?.cast(),
             Some(Value::U32(v)) => PropertyValue::CreateUInt32(*v)?.cast(),
+            Some(Value::Bool(v)) => PropertyValue::CreateBoolean(*v)?.cast(),
+            Some(Value::F32Array(v)) => PropertyValue::CreateSingleArray(v)?.cast(),
             None => Err(E_INVALIDARG.into()),
         }
     }
-    fn GetSource(&self, _: u32) -> Result<IGraphicsEffectSource> {
-        Ok(self.source.clone())
+    fn GetSource(&self, i: u32) -> Result<IGraphicsEffectSource> {
+        self.sources.get(i as usize).cloned().ok_or_else(|| E_INVALIDARG.into())
     }
     fn GetSourceCount(&self) -> Result<u32> {
-        Ok(1)
+        Ok(self.sources.len() as u32)
     }
 }

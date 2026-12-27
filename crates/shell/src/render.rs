@@ -629,6 +629,10 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         can_next: true,
         can_prev: true,
         can_seek: true,
+        shuffle: false,
+        repeat: os::media::Repeat::Off,
+        can_shuffle: false,
+        can_repeat: false,
         sources: 2,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
@@ -722,7 +726,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
     }
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
-    st.wallpapers = os::wallpaper::choices(12);
+    st.wallpapers = os::wallpaper::choices(12).into_iter().map(|p| (p.clone(), os::util::file_stem(&p))).collect();
     st.towns = vec![];
     st
 }

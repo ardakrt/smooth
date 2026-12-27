@@ -81,6 +81,22 @@ pub fn hop(v: &Visual, up: f32, time: Duration) -> Result<()> {
     move_through(h!("Scale.X"), &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
     move_through(h!("Scale.Y"), &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
 }
+/// Pure vertical macOS Dock-style bounce without squash or stretch distortion.
+pub fn dock_bounce(v: &Visual, up: f32, time: Duration) -> Result<()> {
+    if time.is_zero() {
+        return Ok(());
+    }
+    let c = v.Compositor()?;
+    let rise = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.22, Y: 0.82 }, Vector2 { X: 0.42, Y: 1.0 })?;
+    let fall = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.52, Y: 0.0 }, Vector2 { X: 0.82, Y: 0.22 })?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    for (t, x, e) in [(0.0, 0.0, &rise), (0.34, -up, &rise), (0.68, 0.0, &fall), (0.84, -up * 0.22, &rise), (1.0, 0.0, &fall)] {
+        a.InsertKeyFrameWithEasingFunction(t, x, e)?;
+    }
+    a.SetDuration(span(time))?;
+    v.StartAnimation(h!("Offset.Y"), &a)?;
+    scale(v, None, 1.0, None, Duration::ZERO)
+}
 /// Sink by about `down` pixels and come back up: what it stands for went away.
 pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
     let Some(s) = on else { return Ok(()) };

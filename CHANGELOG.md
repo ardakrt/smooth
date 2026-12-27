@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.3
+
+### Görünüm ve masaüstü
+
+- Ayarlar → Görünüm bölümünde Liquid Glass ve yüzde 0–100 arasında cam yoğunluğu ayarı var. Kırılma, derinlik, renk ayrışması, buzlanma, ışık, kenarlık ve gölgeyi ayrı ayrı ayarlayabilirsiniz.
+- Canlı cam, yansımalar için ekrandaki görüntüyü yerel olarak işler. Daha az kaynak kullanmak için bulanıklığı seçebilir veya tam ekranda otomatik geçişi açabilirsiniz.
+- Özel logo, tıklama animasyonları, Wallpaper Engine, Spotify önceliği, fare pili, birim dönüştürme ve özel araçlar eklendi. Win+D ve Alt+Tab davranışı iyileştirildi.
+- Kaynak katkı: fursonek/smooth#751 (8630da0).
+
 ## 0.6.2
 
 ### Güncelleyici düzeltmesi

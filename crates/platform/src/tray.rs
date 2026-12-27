@@ -548,6 +548,11 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd(i.hwnd), Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid);
+        // Transfer foreground directly before sending a right-click so TrackPopupMenu works
+        // reliably when Smooth runs elevated and the tray owner runs at medium integrity.
+        if c == Click::Right && crate::wins::pid(GetForegroundWindow()) == std::process::id() {
+            let _ = SetForegroundWindow(hwnd(i.hwnd));
+        }
         let modern = i.version >= 4;
         let send = |msg: u32| {
             let (w, l) = if modern { (((y as u16 as usize) << 16) | x as u16 as usize, ((i.uid << 16) | msg) as isize) } else { (i.uid as usize, msg as isize) };

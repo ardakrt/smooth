@@ -115,6 +115,10 @@ impl App {
                 self.close(false);
                 jobs::choose_icon(&self.link, id);
             }
+            Act::ChooseLogo => {
+                self.close(false);
+                jobs::choose_icon(&self.link, "__logo__".into());
+            }
             Act::ResetIcon(id) => self.set(|c| {
                 c.bar.icons.remove(&id);
             }),
@@ -153,12 +157,27 @@ impl App {
             }
 
             Act::Media(c) => {
-                if c == media::Cmd::Toggle {
-                    // Do not wait for the player to answer.
-                    if let Some(t) = &mut self.st.track {
-                        (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
-                        self.dirty |= topic::MEDIA;
+                match c {
+                    media::Cmd::Toggle => {
+                        // Do not wait for the player to answer.
+                        if let Some(t) = &mut self.st.track {
+                            (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
+                            self.dirty |= topic::MEDIA;
+                        }
                     }
+                    media::Cmd::Shuffle => {
+                        if let Some(t) = &mut self.st.track {
+                            t.shuffle = !t.shuffle;
+                            self.dirty |= topic::MEDIA;
+                        }
+                    }
+                    media::Cmd::Repeat => {
+                        if let Some(t) = &mut self.st.track {
+                            t.repeat = t.repeat.next();
+                            self.dirty |= topic::MEDIA;
+                        }
+                    }
+                    _ => {}
                 }
                 let _ = self.to.media.send(c);
             }
@@ -355,9 +374,51 @@ impl App {
             Act::SmoothTray => self.open(What::Settings(Page::General), Some(at.monitor), None),
             Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
 
-            Act::Wallpaper(p) => util::thread("set wallpaper", move || {
-                wallpaper::set(&p);
-            }),
+            Act::Wallpaper(p) => {
+                if smooth_core::wallpaper_engine::is_project(&p) && smooth_platform::wallpaper_engine::is_elevated_mismatch() {
+                    self.say("Wallpaper Engine runs as administrator", "Run Smooth as administrator or lower Wallpaper Engine priority");
+                    return;
+                }
+                let single = self.screens.len() <= 1;
+                if single {
+                    self.st.wall_active.clear();
+                }
+                self.st.mark_wall_used(&p);
+                self.dirty |= topic::WALL;
+                let idx = (!single).then(|| self.shown.panel.as_ref().map(|x| x.monitor)).flatten().and_then(|m| self.screens.iter().position(|s| s.m.id == m)).map(|i| i as u32);
+                util::thread("set wallpaper", move || {
+                    wallpaper::set_on(&p, idx);
+                });
+                self.after(Tick::Wallpaper, 400);
+                jobs::wallpapers(&self.link);
+            }
+            Act::WallTab(t) => {
+                self.st.wall_tab = t;
+                self.dirty |= topic::WALL;
+            }
+            Act::WallEngine(cmd) => match cmd {
+                WallCmd::Pause => {
+                    self.st.wall_paused = true;
+                    self.dirty |= topic::WALL;
+                    util::thread("we pause", || {
+                        smooth_platform::wallpaper_engine::control("pause");
+                    });
+                }
+                WallCmd::Play => {
+                    self.st.wall_paused = false;
+                    self.dirty |= topic::WALL;
+                    util::thread("we play", || {
+                        smooth_platform::wallpaper_engine::control("play");
+                    });
+                }
+                WallCmd::Open => {
+                    self.expect();
+                    self.close(false);
+                    util::thread("we open", || {
+                        smooth_platform::wallpaper_engine::open_ui();
+                    });
+                }
+            },
             Act::ScreenDay(d) => {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
@@ -423,6 +484,20 @@ impl App {
             Act::ColorPicker => {
                 self.close(false);
                 crate::pick::colour(&self.link);
+            }
+            Act::EnableLiquidGlass => {
+                self.st.glass_open = true;
+                self.set(|c| {
+                    c.look.material = smooth_core::config::Material::Glass;
+                    if c.look.glass == smooth_core::config::Glass::Solid {
+                        c.look.glass = smooth_core::config::Glass::Live;
+                    }
+                });
+                self.dirty |= topic::VIEW;
+            }
+            Act::ToggleGlassOptions => {
+                self.st.glass_open = !self.st.glass_open;
+                self.dirty |= topic::VIEW;
             }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {

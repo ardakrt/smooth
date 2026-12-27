@@ -1,13 +1,16 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use smooth_core::agents::Agent;
 use smooth_core::color::Color;
+use smooth_core::config::WidgetCfg;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
+use smooth_core::lyrics::{self, Lyrics};
 use smooth_core::removal::Remove;
 use smooth_core::stash::{is_shot, Picture, StashKind};
 use smooth_core::usage::{self, Plan};
+use smooth_core::widgets::{self, Reading};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use smooth_platform::util::{data_dir, hwnd, thread, to_local};
@@ -56,6 +59,9 @@ pub enum Msg {
     Towns(Vec<Town>),
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
+    Lyrics(String, Option<Lyrics>),
+    Readings(Vec<Reading>),
+    Mouse(Option<os::mouse::Mouse>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -65,8 +71,12 @@ pub enum Msg {
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
-    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
-    Wallpapers(Vec<String>),
+    /// A small picture of the desktop, its colour, blurred ones for glass, and sharper unblurred ones for Liquid Glass, by screen.
+    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>, Vec<(isize, Pixels)>),
+    /// Live refreshed desktop frame(s) for Liquid Glass refraction without full restyle/repaint.
+    GlassFrame(Vec<(isize, Pixels)>),
+    WallpaperChanged,
+    Wallpapers(Vec<(String, String)>, Vec<String>, Vec<String>, bool, bool),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
@@ -292,7 +302,13 @@ pub fn recent(link: &Link) {
 }
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
-    thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
+    thread("wallpapers", move || {
+        let (installed, running) = os::wallpaper_engine::status();
+        let active = os::wallpaper::active_all();
+        let recent = os::wallpaper_engine::recent_projects();
+        let list = if running { os::wallpaper_engine::choices(120) } else { os::wallpaper::choices_named(120, 60) };
+        link.send(Msg::Wallpapers(list, active, recent, installed, running));
+    });
 }
 
 static QUERY: AtomicU64 = AtomicU64::new(0);
@@ -387,6 +403,8 @@ pub struct Found {
     pub t3: Option<usize>,
     /// The Claude app writes its limits down here.
     pub claude: bool,
+    /// Whether the Antigravity CLI (`agy`) is installed on this PC.
+    pub antigravity: bool,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
 }
@@ -422,12 +440,18 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         if let Some(home) = &home {
             all.extend(codex(home.join("sessions"), codex_since));
         }
+        let agy = agy_exe();
+        if cfg.antigravity {
+            if let Some(exe) = &agy {
+                all.extend(antigravity(exe));
+            }
+        }
         let files = t3_files();
         let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, own: vec![] };
+        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, antigravity: agy.is_some(), own: vec![] };
         if cfg.t3 {
             all.extend(t3);
         }
@@ -440,12 +464,13 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             all.extend(own);
         }
         all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
+        // Claude, Codex and Antigravity first, accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
         all.sort_by_key(|p| match p.id.as_str() {
             "claude" => 0,
             "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
+            "antigravity" => 2,
+            _ => 3 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
         });
         // A slow custom source may have kept this worker alive across an account switch.
         if home.as_ref().and_then(|p| age(&p.join("auth.json"))) == codex_since {
@@ -512,7 +537,8 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+/// `screens`: blurred backdrops by id, x, y, width, height. `raw_screens`: unblurred copies for Liquid Glass refraction.
+pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, raw_screens: Vec<(isize, i32, i32, i32, i32)>, live_apps: bool, blur: usize) {
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
@@ -521,11 +547,131 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
             .into_iter()
             .map(|(id, x, y, w, h)| {
                 let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
+                p.blur(blur);
                 (id, p)
             })
             .collect();
-        link.send(Msg::Wallpaper(small, accent, blurred));
+        let raw = raw_screens
+            .into_iter()
+            .map(|(id, x, y, w, h)| {
+                let _ = live_apps;
+                // Initial one-shot frame uses Progman (never captures Smooth itself without WDA_EXCLUDEFROMCAPTURE);
+                // live app frames come immediately from `glass-loop` via `MagCapture`.
+                let cap = os::wallpaper::capture_desktop(x, y, w, h);
+                let p = cap.unwrap_or_else(|| {
+                    let rw = (w.max(1) as u32).min(1920);
+                    let rh = (h.max(1) as u32).min(1080);
+                    os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), rw, rh)
+                });
+                (id, p)
+            })
+            .collect();
+        link.send(Msg::Wallpaper(small, accent, blurred, raw));
+    });
+}
+
+static GLASS_PENDING: AtomicBool = AtomicBool::new(false);
+static GLASS_RUNNING: AtomicBool = AtomicBool::new(false);
+type GlassTarget = (bool, bool, Vec<(isize, i32, i32, i32, i32)>, Vec<isize>, u32);
+static GLASS_TARGET: Mutex<GlassTarget> = Mutex::new((false, false, Vec::new(), Vec::new(), 60));
+static GLASS_POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Returns a spent full-screen capture buffer to `glass-loop` to eliminate per-frame heap churn.
+pub fn recycle_glass_buf(buf: Vec<u8>) {
+    if buf.capacity() == 0 {
+        return;
+    }
+    let mut pool = GLASS_POOL.lock().unwrap();
+    if pool.len() < 2 {
+        pool.push(buf);
+    }
+}
+
+/// Drops any recycled capture buffers when leaving Liquid Glass mode.
+pub fn trim_glass_pool() {
+    GLASS_POOL.lock().unwrap().clear();
+}
+
+/// Called by the UI thread right after handling `Msg::GlassFrame` to release backpressure.
+pub fn glass_frame_done() {
+    GLASS_PENDING.store(false, SeqCst);
+}
+
+/// Starts, updates, or stops the high-resolution capture loop for Liquid Glass.
+/// When `live_apps` is true, captures the full screen via `MagCapture` (`MW_FILTERMODE_EXCLUDE`)
+/// so Smooth omits only itself from its own capture while staying visible in all screenshots.
+/// Otherwise captures `Progman` (desktop + Wallpaper Engine only).
+pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec<(isize, i32, i32, i32, i32)>, exclude: Vec<isize>, hz: u32) {
+    let run = active && !screens.is_empty();
+    *GLASS_TARGET.lock().unwrap() = (run, live_apps, screens, exclude, hz.clamp(1, 60));
+    if !run || GLASS_RUNNING.swap(true, SeqCst) {
+        return;
+    }
+    let link = link.clone();
+    thread("glass-loop", move || {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeBeginPeriod(uperiod: u32) -> u32;
+            fn timeEndPeriod(uperiod: u32) -> u32;
+        }
+        unsafe {
+            timeBeginPeriod(1);
+        }
+        let mut caps: std::collections::HashMap<isize, os::wallpaper::MagCapture> = std::collections::HashMap::new();
+        loop {
+            let start = Instant::now();
+            let (keep, live_apps, screens, exclude, hz) = {
+                let t = GLASS_TARGET.lock().unwrap();
+                (t.0, t.1, t.2.clone(), t.3.clone(), t.4)
+            };
+            if !keep || screens.is_empty() {
+                break;
+            }
+            caps.retain(|id, _| screens.iter().any(|s| s.0 == *id));
+            let budget = Duration::from_secs_f64(1.0 / hz.clamp(1, 60) as f64);
+            if !GLASS_PENDING.load(SeqCst) {
+                let frames = screens
+                    .into_iter()
+                    .filter_map(|(id, x, y, w, h)| {
+                        let p = if live_apps {
+                            let need = caps.get(&id).is_none_or(|c| c.dims() != (w, h));
+                            if need {
+                                caps.remove(&id);
+                                if let Some(c) = os::wallpaper::MagCapture::new(w, h, &exclude) {
+                                    caps.insert(id, c);
+                                }
+                            } else if let Some(c) = caps.get_mut(&id) {
+                                c.set_excluded(&exclude);
+                            }
+                            let mut bgra = GLASS_POOL.lock().unwrap().pop().unwrap_or_default();
+                            if caps.get(&id).is_some_and(|c| c.capture_into(x, y, &mut bgra)) {
+                                Some(Pixels { w: w as u32, h: h as u32, bgra })
+                            } else {
+                                recycle_glass_buf(bgra);
+                                os::wallpaper::capture_desktop(x, y, w, h)
+                            }
+                        } else {
+                            os::wallpaper::capture_desktop(x, y, w, h)
+                        }?;
+                        Some((id, p))
+                    })
+                    .collect::<Vec<_>>();
+                if !frames.is_empty() {
+                    GLASS_PENDING.store(true, SeqCst);
+                    link.send(Msg::GlassFrame(frames));
+                }
+            }
+            let elapsed = start.elapsed();
+            if elapsed < budget {
+                std::thread::sleep(budget - elapsed);
+            }
+        }
+        drop(caps);
+        trim_glass_pool();
+        unsafe {
+            timeEndPeriod(1);
+        }
+        GLASS_RUNNING.store(false, SeqCst);
     });
 }
 
@@ -537,4 +683,91 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+fn agy_exe() -> Option<PathBuf> {
+    let default = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"agy\bin\agy.exe"));
+    let from_path = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).map(|d| d.join("agy.exe"));
+    default.into_iter().chain(from_path).find(|p| p.is_file())
+}
+
+/// Quota from the Antigravity CLI, asked for at most every five minutes.
+fn antigravity(exe: &std::path::Path) -> Option<Plan> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    static KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    if let Some((at, plan)) = kept.as_ref() {
+        if at.elapsed().as_secs() < 290 {
+            return plan.clone();
+        }
+    }
+    let ask = || {
+        let mut p = Command::new(exe).args(["usage", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let ok = loop {
+            match p.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = p.kill();
+                    break false;
+                }
+            }
+        };
+        if !ok {
+            return None;
+        }
+        let out = p.wait_with_output().ok()?;
+        usage::antigravity(&String::from_utf8_lossy(&out.stdout), os::util::now())
+    };
+    let plan = ask();
+    *kept = Some((Instant::now(), plan.clone()));
+    plan
+}
+
+/// Synced lyrics for one song. Fetched once per song change, only when the
+/// user switched lyrics on; the answer is size-capped before parsing.
+pub fn lyrics(link: &Link, key: String, url: String) {
+    let link = link.clone();
+    thread("lyrics", move || {
+        let found = os::web::get_limited(&url, 512 << 10).ok().and_then(|j| lyrics::from_lrclib(&j));
+        link.send(Msg::Lyrics(key, found));
+    });
+}
+
+/// Custom metric widgets. At most twelve small JSON documents, each capped
+/// at a megabyte, read only while their island is on the bar or open.
+pub fn widgets(link: &Link, cfgs: Vec<WidgetCfg>) {
+    let link = link.clone();
+    thread("widgets", move || {
+        let at = os::util::now();
+        let readings = cfgs
+            .iter()
+            .map(|c| {
+                let text = if c.source.starts_with("https://") { os::web::get_limited(&c.source, 1 << 20).unwrap_or_default() } else { read_capped(&c.source, 1 << 20) };
+                let value = widgets::extract(&text, &c.path);
+                Reading { name: c.name.clone(), value: value.clone().unwrap_or_default(), unit: c.unit.clone(), link: c.link.clone(), at, ok: value.is_some() }
+            })
+            .collect();
+        link.send(Msg::Readings(readings));
+    });
+}
+
+/// A wireless mouse's battery, asked of its dongle. One look every few
+/// minutes on a worker thread; nothing stays open between looks.
+pub fn mouse(link: &Link) {
+    let link = link.clone();
+    thread("mouse", move || {
+        link.send(Msg::Mouse(os::mouse::battery()));
+    });
+}
+
+fn read_capped(path: &str, limit: u64) -> String {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
+    let mut b = Vec::new();
+    let _ = f.by_ref().take(limit).read_to_end(&mut b);
+    String::from_utf8_lossy(&b).into_owned()
 }
