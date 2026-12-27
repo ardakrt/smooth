@@ -43,6 +43,8 @@ pub enum Backdrop {
 /// `background-refraction-edge.frag` / `background-all.frag` math).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Liquid {
+    /// Resting taskbar islands use the same frost texture without a raised lens.
+    pub flat: bool,
     /// Master strength. The optical settings below include this factor.
     pub intensity: f32,
     /// Refraction displacement strength, 0–100.
@@ -67,6 +69,8 @@ pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: Option<CompositionNineGridBrush>,
     pub shadow_reach: f32,
+    bar_shadow: Option<CompositionNineGridBrush>,
+    bar_reach: f32,
     pub frost_blur: f32,
     pub liquid: Option<Liquid>,
     pub raw_wall: Option<Rc<Bitmap>>,
@@ -75,14 +79,17 @@ pub struct GlassStyle {
 }
 
 impl GlassStyle {
+    pub const BAR_RADIUS: f32 = 13.0;
+
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, radius: f32, blur: f32, liquid: Option<Liquid>, raw_wall: Option<Rc<Bitmap>>, dark: bool) -> Result<GlassStyle> {
         let frost_blur = (blur * scale).max(0.0);
         let reach = (radius * scale).round();
         let strength = strength.clamp(0.0, 1.0);
-        let (shadow, shadow_reach) = if strength <= 0.0 || reach < 1.0 {
-            (None, 0.0)
-        } else {
-            let corner = (22.0 * scale).round();
+        let make_shadow = |reach: f32, corner: f32, strength: f32| -> Result<Option<CompositionNineGridBrush>> {
+            if strength <= 0.0 || reach < 1.0 {
+                return Ok(None);
+            }
+            let corner = (corner * scale).round();
             let inset = reach + corner;
             let n = (inset * 2.0) as u32 + 2;
             let px = shadow_pixels(n, reach, corner, strength, liquid.is_some());
@@ -92,9 +99,12 @@ impl GlassStyle {
             let nine = gfx.compositor.CreateNineGridBrush()?;
             nine.SetInsets(inset)?;
             nine.SetSource(layer.brush())?;
-            (Some(nine), reach)
+            Ok(Some(nine))
         };
-        Ok(GlassStyle { backdrop, shadow, shadow_reach, frost_blur, liquid, raw_wall, scale, dark })
+        let shadow = make_shadow(reach, 22.0, strength)?;
+        let bar_reach = reach.min((10.0 * scale).round());
+        let bar_shadow = if liquid.is_some() { make_shadow(bar_reach, Self::BAR_RADIUS, strength * 0.38)? } else { None };
+        Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, bar_shadow, bar_reach, frost_blur, liquid, raw_wall, scale, dark })
     }
 }
 
@@ -285,7 +295,7 @@ pub fn render_liquid_preview(src: &Bitmap, overlay: (f32, f32), shape: Shape, li
             }
 
             // Fast path for flat interior pixels well inside the bevel.
-            if d < -depth_px - 3.5 {
+            if liq.flat || d < -depth_px - 3.5 {
                 let fx = map_origin_x + x as f32 * map_scale_x;
                 let fy = map_origin_y + y as f32 * map_scale_y;
                 let (r, g, b) = sample_rgb(sample_buf, sample_w, sample_h, fx, fy);
@@ -634,13 +644,19 @@ impl Glass {
         Ok(())
     }
 
-    fn apply_liquid_rim(&self, border_pct: f32) -> Result<()> {
-        let b = (border_pct / 100.0).clamp(0.0, 1.0);
+    fn apply_liquid_rim(&self, liq: Liquid) -> Result<()> {
+        let b = (liq.border / 100.0).clamp(0.0, 1.0);
         if b <= 0.005 {
             return self.rim.SetIsVisible(false);
         }
         let c = &self.gfx.compositor;
         let shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
+        if liq.flat {
+            let line = c.CreateColorBrushWithColor(ui_color(Color::WHITE.alpha((0.30 * b).min(0.14))))?;
+            shape.SetStrokeThickness(1.0)?;
+            shape.SetStrokeBrush(&line)?;
+            return self.rim.SetIsVisible(true);
+        }
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
@@ -653,16 +669,17 @@ impl Glass {
     }
 
     /// Updates only the Liquid Glass parameters without rebuilding brushes, layers, or UI text.
-    pub fn update_liquid(&self, params: Liquid) -> Result<()> {
+    pub fn update_liquid(&self, mut params: Liquid) -> Result<()> {
         let mut slot = self.liquid_cache.borrow_mut();
         let Some(cache) = slot.as_mut() else { return Ok(()) };
+        params.flat = cache.params.flat;
         if cache.params == params {
             return Ok(());
         }
         cache.params = params;
         cache.last_key = None;
         drop(slot);
-        let _ = self.apply_liquid_rim(params.border);
+        let _ = self.apply_liquid_rim(params);
         if self.visible() {
             let cur = self.shape(Instant::now());
             let _ = self.bake_liquid(cur, true);
@@ -670,8 +687,9 @@ impl Glass {
         Ok(())
     }
 
-    pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
+    pub fn style(&self, s: &GlassStyle, p: &Palette, island: bool) -> Result<()> {
         let c = &self.gfx.compositor;
+        let flat = island && s.liquid.is_some();
         match (&s.backdrop, s.liquid) {
             (Backdrop::Live, Some(liq)) => {
                 // When we have a live desktop capture, keep `backdrop` completely transparent so
@@ -763,7 +781,7 @@ impl Glass {
                 self.release_lens();
             } else {
                 let ov = self.rim.Size()?;
-                self.liquid_cache.replace(Some(LiquidCache { params: liq, wall: s.raw_wall.clone(), overlay: (ov.X, ov.Y), scale: s.scale, dark: s.dark, last_key: None }));
+                self.liquid_cache.replace(Some(LiquidCache { params: Liquid { flat, ..liq }, wall: s.raw_wall.clone(), overlay: (ov.X, ov.Y), scale: s.scale, dark: s.dark, last_key: None }));
                 let cur = self.shape(Instant::now());
                 let _ = self.bake_liquid(cur, true);
             }
@@ -772,26 +790,32 @@ impl Glass {
             self.release_lens();
         }
 
-        let tint = c.CreateLinearGradientBrush()?;
-        tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        if s.liquid.is_some() {
-            // Keep Liquid Glass tint neutral (never coloured by the UI accent hue) so
-            // chromatic aberration and refracted wallpaper colours stay completely natural.
-            let base = if p.dark { Color { r: 0.08, g: 0.09, b: 0.11, a: p.tint.0.a * 0.62 } } else { Color::WHITE.alpha(p.tint.0.a * 0.50) };
-            let deep = if p.dark { Color { r: 0.05, g: 0.06, b: 0.08, a: p.tint.1.a * 0.66 } } else { Color::WHITE.alpha(p.tint.1.a * 0.44) };
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(base))?)?;
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(deep))?)?;
+        if flat {
+            // One neutral wash instead of a top-to-bottom bevel on the short bar.
+            let wash = if p.dark { Color { r: 0.065, g: 0.075, b: 0.095, a: p.tint.0.a * 0.49 } } else { Color::WHITE.alpha(p.tint.0.a * 0.44) };
+            self.tint.SetBrush(&c.CreateColorBrushWithColor(ui_color(wash))?)?;
         } else {
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+            let tint = c.CreateLinearGradientBrush()?;
+            tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+            if s.liquid.is_some() {
+                // Keep Liquid Glass tint neutral (never coloured by the UI accent hue) so
+                // chromatic aberration and refracted wallpaper colours stay completely natural.
+                let base = if p.dark { Color { r: 0.08, g: 0.09, b: 0.11, a: p.tint.0.a * 0.62 } } else { Color::WHITE.alpha(p.tint.0.a * 0.50) };
+                let deep = if p.dark { Color { r: 0.05, g: 0.06, b: 0.08, a: p.tint.1.a * 0.66 } } else { Color::WHITE.alpha(p.tint.1.a * 0.44) };
+                tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(base))?)?;
+                tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(deep))?)?;
+            } else {
+                tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
+                tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+            }
+            self.tint.SetBrush(&tint)?;
         }
-        self.tint.SetBrush(&tint)?;
 
         let shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
         if let Some(liq) = s.liquid {
             self.sheen.SetIsVisible(false)?;
-            let _ = self.apply_liquid_rim(liq.border);
+            let _ = self.apply_liquid_rim(Liquid { flat, ..liq });
         } else {
             self.rim.SetIsVisible(true)?;
             self.sheen.SetIsVisible(false)?;
@@ -804,8 +828,8 @@ impl Glass {
             shape.SetStrokeBrush(&rim)?;
         }
 
-        if let Some(brush) = &s.shadow {
-            let r = s.shadow_reach;
+        let (shadow, r) = if flat { (&s.bar_shadow, s.bar_reach) } else { (&s.shadow, s.shadow_reach) };
+        if let Some(brush) = shadow {
             self.shadow.SetBrush(brush)?;
             let drop_y = if s.liquid.is_some() { 0.0 } else { (r * 0.18).round() };
             self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {drop_y}, 0)")))?)?;

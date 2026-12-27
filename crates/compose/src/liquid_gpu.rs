@@ -149,7 +149,8 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float frostMix = (hasFrost > 0.5) ? saturate(frostT * 3.0) : 0.0;
 
     // Fast path for flat interior pixels well inside the bevel.
-    if (d < -depthPx - 3.5) {
+    // Flat surfaces keep diffusion but skip refraction and the second, shaded rim.
+    if (depthPx == 0.0 || d < -depthPx - 3.5) {
         float2 clampedUV = clamp(screenUV, 0.0, 1.0);
         float3 col = srcTex.SampleLevel(linSamp, clampedUV, 0).rgb;
         if (frostMix > 0.0 && frostMix < 1.0) {
@@ -574,7 +575,7 @@ impl GpuLens {
 
             let min_half = (rw as f32 * 0.5).min(rh as f32 * 0.5).max(1.0);
             let corner = shape.radius.min(min_half).max(1.0);
-            let depth_px = (liq.depth * scale).clamp(3.0, min_half);
+            let depth_px = if liq.flat { 0.0 } else { (liq.depth * scale).clamp(3.0, min_half) };
             let refr_amp = (liq.refraction / 100.0) * depth_px * 1.45;
             let disp_amp = (liq.dispersion / 100.0) * 0.65;
             let disp_base = if disp_amp > 0.01 { refr_amp.max(depth_px * 0.16 * disp_amp) } else { refr_amp };

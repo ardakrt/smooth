@@ -265,6 +265,7 @@ impl Overlay {
         // lets a second, sharp copy of the desktop bleed through the frost.
         let intensity = l.glass_intensity / 100.0;
         (st.look.transparency && l.glass != smooth_core::config::Glass::Solid && !st.force_blur && l.material == smooth_core::config::Material::Glass).then_some(Liquid {
+            flat: false,
             intensity,
             refraction: l.glass_refraction * intensity,
             depth: l.glass_depth,
@@ -320,6 +321,8 @@ impl Overlay {
         if self.style.liquid.is_none() || self.side == Side::Gone {
             return;
         }
+        // Newly opened panels and expanding islands must start on the latest frame.
+        self.style.raw_wall = Some(raw.clone());
         for (i, s) in &self.bar {
             if self.side.shows(*i) && s.glass.visible() {
                 let _ = s.glass.update_raw_wall(raw.clone());
@@ -473,7 +476,12 @@ impl Overlay {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
                     let held = held_here.is_some_and(|h| h.1 == *i);
-                    let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
+                    let was_island = matches!(s.what, What::Island(_));
+                    let island = matches!(what, What::Island(_));
+                    let opens = was_island && !island;
+                    if self.style.liquid.is_some() && island != was_island {
+                        s.glass.style(&self.style, &st.pal, island)?;
+                    }
                     // Growing swings a little, going back does not.
                     let spring = match panel {
                         _ if held || unseen => None,
@@ -733,7 +741,7 @@ impl Overlay {
         }
         for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
             let r = px(s.rect, k);
-            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
+            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (s.radius(st) * k) as i32));
         }
         if v != self.region {
             let bounds = smooth_core::layout::input_bounds(&v, self.m.w, self.m.h);
