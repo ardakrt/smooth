@@ -501,6 +501,10 @@ impl App {
 
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
+        // Don't wait for the periodic refresh to request the first panel frame.
+        if self.glass_active() && self.screens.iter().any(|s| s.glass_region(self.st.cfg.bar.edge) != s.capture_region) {
+            self.after(Tick::Glass, 0);
+        }
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
             Some(What::Widget(i)) => Some(*i),
@@ -744,9 +748,17 @@ impl App {
                 if self.glass_active() {
                     let live = self.visible && !self.game;
                     let live_apps = self.st.cfg.look.glass == Glass::Live;
-                    let coords: Vec<_> = self.screens.iter().filter(|s| s.side != Side::Gone).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
-                    // Capture is full-resolution per monitor. Avoid copying both desktops at gaming refresh rates.
-                    let hz = if coords.len() > 1 { 30 } else { 60 };
+                    let mut expanded = false;
+                    let mut coords = Vec::new();
+                    for s in &mut self.screens {
+                        s.capture_region = s.glass_region(self.st.cfg.bar.edge);
+                        if let Some(region) = s.capture_region {
+                            expanded |= region.4 == s.m.h;
+                            coords.push(region);
+                        }
+                    }
+                    // Only the optical background runs at this cadence. UI motion is independent.
+                    let hz = if expanded { 30 } else { 15 };
                     let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
                     jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude, hz);
                     self.after(Tick::Glass, 500);
@@ -1278,7 +1290,11 @@ impl App {
             Msg::Wallpaper(small, accent, blurred, raw) => {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
-                self.raw_walls = raw.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
+                if !Overlay::liquid(st).is_some_and(|l| l.intensity > 0.0) {
+                    self.raw_walls.clear();
+                } else if st.cfg.look.glass != Glass::Live && !raw.is_empty() {
+                    self.raw_walls = raw.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
+                }
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
                 let glass = !self.walls.is_empty() || !self.raw_walls.is_empty();
                 if accent != st.accent || glass {
@@ -1289,21 +1305,29 @@ impl App {
                 self.dirty |= topic::WALL;
             }
             Msg::GlassFrame(frames) => {
-                jobs::glass_frame_done();
                 if !self.glass_active() {
+                    jobs::glass_frame_done();
                     return;
                 }
-                for (id, p) in frames {
-                    let bmp = Bitmap::new(p.w, p.h, p.bgra);
-                    if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id) {
-                        s.update_glass(&bmp);
+                for (region @ (id, _, y, w, h), p) in frames {
+                    let Some(s) = self.screens.iter_mut().find(|s| s.capture_region == Some(region)) else { continue };
+                    if (p.w, p.h) != (w as u32, h as u32) {
+                        continue;
                     }
+                    let top = y - s.m.y;
+                    if self.raw_walls.get(&id).is_some_and(|old| old.same_capture(id, top, p.w, p.h, &p.bgra)) {
+                        jobs::recycle_glass_buf(p.bgra);
+                        continue;
+                    }
+                    let bmp = Bitmap::captured(id, top, p.w, p.h, p.bgra);
+                    s.update_glass(&bmp);
                     if let Some(old) = self.raw_walls.insert(id, bmp) {
                         if let Ok(old) = std::rc::Rc::try_unwrap(old) {
                             jobs::recycle_glass_buf(old.bgra);
                         }
                     }
                 }
+                jobs::glass_frame_done();
             }
             Msg::WallpaperChanged => {
                 self.after(Tick::Wallpaper, 150);
@@ -1421,7 +1445,8 @@ impl App {
         let live_apps = need_raw && self.st.cfg.look.glass == Glass::Live;
         let coords = || self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
         let v = if self.wallpaper_glass() { coords() } else { vec![] };
-        let raw = if need_raw { coords() } else { vec![] };
+        // In live mode the capture worker supplies the correctly cropped first frame.
+        let raw = if need_raw && !live_apps { coords() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
         jobs::wallpaper(&self.link, main, v, raw, live_apps, self.st.cfg.look.blur as usize);
     }
@@ -1479,6 +1504,10 @@ impl App {
         self.start_over();
     }
     pub fn start_over(&mut self) {
+        if !self.raw_walls.is_empty() {
+            self.raw_walls.clear();
+            smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
+        }
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.gfx.recover();

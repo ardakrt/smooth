@@ -179,6 +179,8 @@ impl Shared {
 pub struct Bitmap {
     pub w: u32,
     pub h: u32,
+    /// Monitor and monitor-local top row for a native-resolution glass capture.
+    pub(crate) capture: Option<(isize, i32)>,
     /// Premultiplied BGRA.
     pub bgra: Vec<u8>,
     gpu: RefCell<Option<(u64, ID2D1Bitmap1)>>,
@@ -187,7 +189,17 @@ pub struct Bitmap {
 impl Bitmap {
     pub fn new(w: u32, h: u32, bgra: Vec<u8>) -> Rc<Bitmap> {
         assert_eq!(bgra.len(), (w * h * 4) as usize);
-        Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(None) })
+        Rc::new(Bitmap { w, h, capture: None, bgra, gpu: RefCell::new(None) })
+    }
+
+    pub fn captured(monitor: isize, top: i32, w: u32, h: u32, bgra: Vec<u8>) -> Rc<Bitmap> {
+        let mut frame = Self::new(w, h, bgra);
+        Rc::get_mut(&mut frame).unwrap().capture = Some((monitor, top));
+        frame
+    }
+
+    pub fn same_capture(&self, monitor: isize, top: i32, w: u32, h: u32, bgra: &[u8]) -> bool {
+        self.capture == Some((monitor, top)) && self.w == w && self.h == h && self.bgra == bgra
     }
 }
 
@@ -466,7 +478,7 @@ impl<'a> Painter<'a> {
     }
     /// Black pixels of a rounded, blurred box: the shadow texture.
     pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
-        let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None) };
+        let b = Bitmap { w, h, capture: None, bgra: bgra.to_vec(), gpu: RefCell::new(None) };
         if let Some(img) = self.upload(&b) {
             unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
         }

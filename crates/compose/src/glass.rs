@@ -633,7 +633,24 @@ impl Glass {
         if !force && cache.last_key == Some(key) {
             return Ok(());
         }
-        // Prefer hardware D3D11 HLSL shader (< 0.3 ms/frame, full 60 FPS, silky GPU Gaussian frost).
+        // Sampling coordinates are relative to the captured strip. The visual itself
+        // stays in monitor coordinates, including on displays above the primary.
+        let mut shape = shape;
+        let mut overlay = cache.overlay;
+        if let Some((_, top)) = wall.capture {
+            shape.rect.y -= top as f32;
+            overlay = (wall.w as f32, wall.h as f32);
+            if shape.rect.y < -1.0 || shape.rect.bottom() > overlay.1 + 1.0 {
+                // A panel may open before its first full-height frame arrives.
+                self.lens.visual.SetIsVisible(false)?;
+                if let Some(gl) = self.gpu_lens.borrow().as_ref() {
+                    gl.visual.SetIsVisible(false)?;
+                }
+                cache.last_key = None;
+                return Ok(());
+            }
+        }
+        // Prefer the hardware D3D11 shader.
         // Falls back cleanly to CPU rasterization if no hardware GPU is available.
         let optics = cache.params.optics();
         let mut rendered_gpu = false;
@@ -648,7 +665,7 @@ impl Glass {
                 }
             }
             if let Some(gl) = gl_slot.as_mut() {
-                if gl.render(wall, cache.overlay, shape, &optics, cache.scale, cache.dark).is_ok() {
+                if gl.render(wall, overlay, shape, &optics, cache.scale, cache.dark).is_ok() {
                     let _ = gl.visual.SetIsVisible(true);
                     let _ = self.lens.visual.SetIsVisible(false);
                     rendered_gpu = true;
@@ -659,7 +676,7 @@ impl Glass {
             if let Some(gl) = self.gpu_lens.borrow().as_ref() {
                 let _ = gl.visual.SetIsVisible(false);
             }
-            let (pw, ph, px) = render_liquid_preview(wall, cache.overlay, shape, &optics, cache.scale, cache.dark);
+            let (pw, ph, px) = render_liquid_preview(wall, overlay, shape, &optics, cache.scale, cache.dark);
             self.lens.paint(pw as f32, ph as f32, 1.0, |p| p.raw(pw, ph, &px))?;
             self.lens.stretch()?;
             self.lens.visual.SetIsVisible(true)?;

@@ -143,6 +143,7 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
+    pub(crate) capture_region: Option<crate::jobs::GlassRegion>,
     wall: Option<Layer>,
     lens: Lens,
     thumbs: Thumbs,
@@ -217,6 +218,7 @@ impl Overlay {
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st).0, Self::shadow(st).1, Self::frost_blur(st), Self::liquid(st), None, st.pal.dark)?,
+            capture_region: None,
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -316,6 +318,35 @@ impl Overlay {
         Ok(())
     }
 
+    /// The resting bar needs only the edge plus room for blur and magnification.
+    /// Keep the full frame during the closing animation, too.
+    pub(crate) fn glass_region(&self, edge: Edge) -> Option<crate::jobs::GlassRegion> {
+        if self.side == Side::Gone {
+            return None;
+        }
+        let m = &self.m;
+        let expanded = self.pop.is_some()
+            || self.sheet.is_some()
+            || self.menu.is_some()
+            || self.cargo.is_some()
+            || self.bar.iter().any(|(_, s)| !matches!(s.what, What::Island(_)))
+            || self.leaving.iter().any(|(s, _)| !matches!(s.what, What::Island(_) | What::Tip(_)));
+        let mut h = (128.0 * self.scale).ceil() as i32;
+        let now = Instant::now();
+        if expanded || self.bar.iter().any(|(_, s)| !s.glass.settled(now) && s.glass.shape(now).rect.h > h as f32) {
+            h = m.h;
+        }
+        if let Some(tip) = &self.tip {
+            let extent = if edge == Edge::Top { tip.rect.bottom() } else { self.ctx.h - tip.rect.y };
+            if (extent + 12.0) * self.scale > h as f32 {
+                h = m.h;
+            }
+        }
+        h = h.min(m.h);
+        let y = if edge == Edge::Top { m.y } else { m.y + m.h - h };
+        Some((m.id, m.x, y, m.w, h))
+    }
+
     /// Updates only the live Liquid Glass lens texture without repainting UI content or scroll state.
     pub fn update_glass(&mut self, raw: &Rc<Bitmap>) {
         if self.style.liquid.is_none() || self.side == Side::Gone {
@@ -328,7 +359,7 @@ impl Overlay {
                 let _ = s.glass.update_raw_wall(raw.clone());
             }
         }
-        for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten() {
+        for s in [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten() {
             if s.glass.visible() {
                 let _ = s.glass.update_raw_wall(raw.clone());
             }

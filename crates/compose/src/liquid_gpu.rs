@@ -306,7 +306,7 @@ pub struct LiquidGpu {
     sampler: ID3D11SamplerState,
     blur_cb: ID3D11Buffer,
     glass_cb: ID3D11Buffer,
-    screens: HashMap<usize, ScreenTex>,
+    screens: HashMap<Option<isize>, ScreenTex>,
 }
 
 fn compile(src: &str, target: &str) -> Result<Vec<u8>> {
@@ -451,7 +451,8 @@ impl LiquidGpu {
     }
 
     fn ensure_screen(&mut self, wall: &Rc<Bitmap>, frost_val: f32, scale: f32) -> Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
-        let key = (wall.w as usize) << 16 | wall.h as usize;
+        // Replace the full-screen texture when a monitor returns to a bar-only crop.
+        let key = wall.capture.map(|(monitor, _)| monitor);
         let need_new = self.screens.get(&key).is_none_or(|s| s.w != wall.w || s.h != wall.h);
         if need_new {
             let desc = D3D11_TEXTURE2D_DESC {

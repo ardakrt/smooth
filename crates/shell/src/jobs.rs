@@ -74,7 +74,7 @@ pub enum Msg {
     /// A small picture of the desktop, its colour, blurred ones for glass, and sharper unblurred ones for Liquid Glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>, Vec<(isize, Pixels)>),
     /// Live refreshed desktop frame(s) for Liquid Glass refraction without full restyle/repaint.
-    GlassFrame(Vec<(isize, Pixels)>),
+    GlassFrame(Vec<(GlassRegion, Pixels)>),
     WallpaperChanged,
     Wallpapers(Vec<(String, String)>, Vec<String>, Vec<String>, bool, bool),
     ChosenIcon(String, String),
@@ -572,18 +572,35 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
 
 static GLASS_PENDING: AtomicBool = AtomicBool::new(false);
 static GLASS_RUNNING: AtomicBool = AtomicBool::new(false);
-type GlassTarget = (bool, bool, Vec<(isize, i32, i32, i32, i32)>, Vec<isize>, u32);
+/// Monitor handle and physical desktop x, y, width, height.
+pub type GlassRegion = (isize, i32, i32, i32, i32);
+type GlassTarget = (bool, bool, Vec<GlassRegion>, Vec<isize>, u32);
 static GLASS_TARGET: Mutex<GlassTarget> = Mutex::new((false, false, Vec::new(), Vec::new(), 60));
 static GLASS_POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
-/// Returns a spent full-screen capture buffer to `glass-loop` to eliminate per-frame heap churn.
+fn frame_len((_, _, _, w, h): GlassRegion) -> usize {
+    w as usize * h as usize * 4
+}
+
+/// Keep one spare per active monitor, never a retired panel-sized buffer.
 pub fn recycle_glass_buf(buf: Vec<u8>) {
-    if buf.capacity() == 0 {
+    let target = GLASS_TARGET.lock().unwrap();
+    if !target.0 || !target.2.iter().any(|r| frame_len(*r) == buf.len()) {
         return;
     }
     let mut pool = GLASS_POOL.lock().unwrap();
-    if pool.len() < 2 {
+    if pool.len() < target.2.len() {
         pool.push(buf);
+    }
+}
+
+fn take_glass_buf(region: GlassRegion) -> Vec<u8> {
+    let mut pool = GLASS_POOL.lock().unwrap();
+    let len = frame_len(region);
+    if let Some(i) = pool.iter().position(|buf| buf.len() == len) {
+        pool.swap_remove(i)
+    } else {
+        Vec::new()
     }
 }
 
@@ -598,12 +615,18 @@ pub fn glass_frame_done() {
 }
 
 /// Starts, updates, or stops the high-resolution capture loop for Liquid Glass.
-/// When `live_apps` is true, captures the full screen via `MagCapture` (`MW_FILTERMODE_EXCLUDE`)
+/// When `live_apps` is true, captures each requested region via `MagCapture` (`MW_FILTERMODE_EXCLUDE`)
 /// so Smooth omits only itself from its own capture while staying visible in all screenshots.
 /// Otherwise captures `Progman` (desktop + Wallpaper Engine only).
-pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec<(isize, i32, i32, i32, i32)>, exclude: Vec<isize>, hz: u32) {
+pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec<GlassRegion>, exclude: Vec<isize>, hz: u32) {
     let run = active && !screens.is_empty();
-    *GLASS_TARGET.lock().unwrap() = (run, live_apps, screens, exclude, hz.clamp(1, 60));
+    {
+        let mut target = GLASS_TARGET.lock().unwrap();
+        if !run || target.2 != screens {
+            trim_glass_pool();
+        }
+        *target = (run, live_apps, screens, exclude, hz.clamp(1, 60));
+    }
     if !run || GLASS_RUNNING.swap(true, SeqCst) {
         return;
     }
@@ -618,6 +641,7 @@ pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec
             timeBeginPeriod(1);
         }
         let mut caps: std::collections::HashMap<isize, os::wallpaper::MagCapture> = std::collections::HashMap::new();
+        let mut fallback_at = std::collections::HashMap::new();
         loop {
             let start = Instant::now();
             let (keep, live_apps, screens, exclude, hz) = {
@@ -627,13 +651,14 @@ pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec
             if !keep || screens.is_empty() {
                 break;
             }
-            caps.retain(|id, _| screens.iter().any(|s| s.0 == *id));
+            caps.retain(|id, _| live_apps && screens.iter().any(|s| s.0 == *id));
+            fallback_at.retain(|region, _| screens.contains(region));
             let budget = Duration::from_secs_f64(1.0 / hz.clamp(1, 60) as f64);
             if !GLASS_PENDING.load(SeqCst) {
                 let frames = screens
                     .into_iter()
-                    .filter_map(|(id, x, y, w, h)| {
-                        let p = if live_apps {
+                    .filter_map(|region @ (id, x, y, w, h)| {
+                        let captured = if live_apps {
                             let need = caps.get(&id).is_none_or(|c| c.dims() != (w, h));
                             if need {
                                 caps.remove(&id);
@@ -643,17 +668,26 @@ pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec
                             } else if let Some(c) = caps.get_mut(&id) {
                                 c.set_excluded(&exclude);
                             }
-                            let mut bgra = GLASS_POOL.lock().unwrap().pop().unwrap_or_default();
+                            let mut bgra = take_glass_buf(region);
                             if caps.get(&id).is_some_and(|c| c.capture_into(x, y, &mut bgra)) {
                                 Some(Pixels { w: w as u32, h: h as u32, bgra })
                             } else {
                                 recycle_glass_buf(bgra);
-                                os::wallpaper::capture_desktop(x, y, w, h)
+                                None
                             }
                         } else {
+                            None
+                        };
+                        let p = captured.or_else(|| {
+                            // PrintWindow reads the whole virtual desktop even for one strip.
+                            // Bound that cost when the live source is unavailable.
+                            if fallback_at.get(&region).is_some_and(|next| start < *next) {
+                                return None;
+                            }
+                            fallback_at.insert(region, start + Duration::from_millis(if live_apps { 500 } else { 125 }));
                             os::wallpaper::capture_desktop(x, y, w, h)
-                        }?;
-                        Some((id, p))
+                        })?;
+                        Some((region, p))
                     })
                     .collect::<Vec<_>>();
                 if !frames.is_empty() {
