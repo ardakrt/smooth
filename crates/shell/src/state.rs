@@ -861,6 +861,10 @@ mod tests {
             can_next: true,
             can_prev: true,
             can_seek: true,
+            shuffle: false,
+            repeat: os::media::Repeat::Off,
+            can_shuffle: false,
+            can_repeat: false,
             sources: 1,
         });
         assert_eq!(st.pill(), Pill::Media);

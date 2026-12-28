@@ -101,6 +101,13 @@ fn bar_color((r, g, b): (f32, f32, f32), dark: bool) -> (f32, f32, f32) {
     (channel(r), channel(g), channel(b))
 }
 
+pub struct GlassOptions {
+    pub shadow: (f32, f32),
+    pub blur: f32,
+    pub liquid: Option<Liquid>,
+    pub dark: bool,
+}
+
 pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: Option<CompositionNineGridBrush>,
@@ -117,7 +124,8 @@ pub struct GlassStyle {
 impl GlassStyle {
     pub const BAR_RADIUS: f32 = 13.0;
 
-    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, radius: f32, blur: f32, liquid: Option<Liquid>, raw_wall: Option<Rc<Bitmap>>, dark: bool) -> Result<GlassStyle> {
+    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, options: GlassOptions, raw_wall: Option<Rc<Bitmap>>) -> Result<GlassStyle> {
+        let GlassOptions { shadow: (strength, radius), blur, liquid, dark } = options;
         let frost_blur = (blur * scale).max(0.0);
         let reach = (radius * scale).round();
         let strength = strength.clamp(0.0, 1.0);

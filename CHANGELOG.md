@@ -3,6 +3,26 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.4
+
+### Görev çubuğu ve çoklu monitör
+
+- Otomatik gizleme kapalıyken ve çubuk için alan ayırma açıkken Smooth artık her monitörü ayrı kontrol ediyor. Windows ayrılan alanı kaybederse Smooth yalnızca o ekranda yeniden yer açıyor. Böylece büyütülmüş pencerelerin alt kısmı çubuğun arkasında kalmıyor.
+- Win+D ile masaüstüne geçtikten sonra Alt+Tab son kullandığınız pencereye dönüyor. Ses düzeyi ve yüzde göstergeleri değişirken çubuktaki öğeler daha az yer değiştiriyor.
+- Özel simge yüklenemezse uygulamanın kendi simgesi gösteriliyor. Windows Gezgini yeniden başladığında kaybolan bildirim alanı simgeleri tekrar isteniyor.
+
+### Liquid Glass ve günlük kullanım
+
+- 0.6.2’den güncelleyenler Ayarlar → Görünüm bölümünden Liquid Glass’ı açıp cam yoğunluğunu ayarlayabilir. Çubuğun parçaları arasındaki boşluklar saydam kalıyor.
+- Yalnızca çubuk görünürken canlı cam için ekranın ilgili bölgesi işleniyor. Görüntü değişmediğinde gereksiz güncellemeler atlanıyor.
+- Türkçe doğrulama kodlarının algılanması ve Windows bildirimlerindeki eksik metinler düzeltildi. Pano ve sürükle bırak işlemleri başarısız olduğunda ayrılan bellek serbest bırakılıyor.
+
+### Changes in English
+
+- Smooth restores lost taskbar space on each monitor separately when auto-hide is off and space reservation is enabled. Alt+Tab after Win+D, volume display sizing, tray icons and custom icon fallback have also been improved.
+- Users upgrading from 0.6.2 can enable Liquid Glass in Settings → Appearance. When only the bar is visible, Smooth processes the region around it and skips unchanged frames.
+- This release improves Turkish verification code detection and notification text, and fixes resource leaks when clipboard or drag-and-drop operations fail.
+
 ## 0.6.3
 
 ### Görünüm ve masaüstü

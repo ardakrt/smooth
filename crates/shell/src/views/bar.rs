@@ -611,7 +611,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
     f.add(SLOT, |ui, r| {
         let a = r.center(36.0, 32.0);
-        let draw = if !st.cfg.look.logo.is_empty() { st.icon(&format!("{}{}", crate::icons::FACE, st.cfg.look.logo)).map(|b| Drawn::Logo(b)).unwrap_or(Drawn::Mark) } else { Drawn::Mark };
+        let draw = if !st.cfg.look.logo.is_empty() { st.icon(&format!("{}{}", crate::icons::FACE, st.cfg.look.logo)).map(Drawn::Logo).unwrap_or(Drawn::Mark) } else { Drawn::Mark };
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw, magnify: true });
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));

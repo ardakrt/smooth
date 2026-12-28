@@ -6,6 +6,7 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
+use smooth_compose::glass::GlassOptions;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Liquid, Thumbs};
@@ -218,7 +219,7 @@ impl Overlay {
             bars,
             panels,
             touch,
-            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st).0, Self::shadow(st).1, Self::frost_blur(st), Self::liquid(st), None, st.pal.dark)?,
+            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::glass_options(st), None)?,
             capture_region: None,
             wall: None,
             lens: Lens::new(gfx)?,
@@ -290,6 +291,10 @@ impl Overlay {
         self.point(sx - self.m.x, sy - self.m.y)
     }
 
+    fn glass_options(st: &State) -> GlassOptions {
+        GlassOptions { shadow: Self::shadow(st), blur: Self::frost_blur(st), liquid: Self::liquid(st), dark: st.pal.dark }
+    }
+
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>, raw_wall: Option<&Rc<Bitmap>>) -> Result<()> {
         let backdrop = match wall {
@@ -305,10 +310,9 @@ impl Overlay {
             None => Backdrop::Live,
         };
         self.strip_fill.color(&self.gfx, Self::strip_color(st))?;
-        let (strength, radius) = Self::shadow(st);
-        let liquid = Self::liquid(st);
-        let raw = liquid.and_then(|_| raw_wall.cloned().or_else(|| st.wallpaper.clone()));
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, strength, radius, Self::frost_blur(st), liquid, raw, st.pal.dark)?;
+        let options = Self::glass_options(st);
+        let raw = options.liquid.and_then(|_| raw_wall.cloned().or_else(|| st.wallpaper.clone()));
+        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, options, raw)?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
