@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.5
+
+### Bildirim alanı simgeleri
+
+- Smooth, açılışta kaybolan simgeleri ilgili uygulamalardan yeniden istiyor. Sonradan gelen simge güncellemeleri de işleniyor.
+- Koyu temada siyah, açık temada beyaz kalan tek renkli simgelerin kontrastı otomatik ayarlanıyor. Renkli simgeler ve bildirim rozetleri kendi renklerini koruyor.
+
+### Tray icons
+
+- Smooth retries missing tray icons at startup and can recover icons from later updates.
+- Monochrome icons adapt to light and dark themes while preserving coloured badges.
+
 ## 0.6.4
 
 ### Görev çubuğu ve çoklu monitör
