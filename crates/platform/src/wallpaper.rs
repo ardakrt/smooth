@@ -125,7 +125,8 @@ unsafe extern "system" fn mag_scaling_cb(
         return BOOL(1);
     }
     let (ww, wh) = MAG_WANT.get();
-    if ww <= 0 || wh <= 0 {
+    // MAG_WANT is cleared between captures. Reject callbacks from another sized region too.
+    if ww <= 0 || wh <= 0 || srcheader.width != ww as u32 || srcheader.height != wh as u32 {
         return BOOL(1);
     }
     let row_bytes = (srcheader.width as usize) * 4;
@@ -135,27 +136,16 @@ unsafe extern "system" fn mag_scaling_cb(
     if stride < row_bytes || need > srcheader.cb_size {
         return BOOL(1);
     }
-    let cw = (srcheader.width as i32).min(ww) as usize;
-    let ch = (srcheader.height as i32).min(wh) as usize;
-    let dst_row = ww as usize * 4;
-    let dst_len = dst_row * wh as usize;
+    let dst_len = row_bytes * wh as usize;
     MAG_BUF.with_borrow_mut(|buf| {
         // Reuse initialized bytes. Only growing the buffer needs zero filling.
         buf.resize(dst_len, 0);
         let base = (srcdata as *const u8).add(offset);
-        if cw == ww as usize && ch == wh as usize && stride == dst_row {
+        if stride == row_bytes {
             std::ptr::copy_nonoverlapping(base, buf.as_mut_ptr(), dst_len);
         } else {
-            let copy = cw * 4;
-            for r in 0..ch {
-                let row_dst = buf.as_mut_ptr().add(r * dst_row);
-                std::ptr::copy_nonoverlapping(base.add(r * stride), row_dst, copy);
-                if copy < dst_row {
-                    std::ptr::write_bytes(row_dst.add(copy), 0, dst_row - copy);
-                }
-            }
-            if ch < wh as usize {
-                std::ptr::write_bytes(buf.as_mut_ptr().add(ch * dst_row), 0, (wh as usize - ch) * dst_row);
+            for r in 0..wh as usize {
+                std::ptr::copy_nonoverlapping(base.add(r * stride), buf.as_mut_ptr().add(r * row_bytes), row_bytes);
             }
         }
         // Alpha channel is never read by Liquid Glass (GPU or CPU fallback), so skip the

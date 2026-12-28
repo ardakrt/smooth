@@ -253,6 +253,13 @@ impl Restart {
     }
 }
 
+/// While Explorer's window is in front, icons go there and never reach us. Afterwards the programs without an
+/// icon here are asked again. Those that have one are left alone: they would take it away and add it again.
+fn without_icon(windows: impl IntoIterator<Item = isize>, icons: &[Icon], pid: impl Fn(isize) -> u32) -> Vec<isize> {
+    let known: Vec<u32> = icons.iter().map(|i| pid(i.hwnd)).chain([std::process::id()]).collect();
+    windows.into_iter().filter(|w| !known.contains(&pid(*w))).collect()
+}
+
 struct Host {
     icons: Vec<Icon>,
     post: Post<Event>,
@@ -445,9 +452,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let bar = lend_tasks(h);
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
                 let mut first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
+                let mut back = false;
                 if first.is_some_and(|f| f != h) {
                     let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
+                    back = first == Some(h);
                 }
                 let mut ask = vec![];
                 let dead = HOST.with_borrow_mut(|host| {
@@ -455,6 +464,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     let n = host.icons.len();
                     host.icons.retain(|i| IsWindow(Some(hwnd(i.hwnd))).as_bool());
                     ask = host.restart.tick(bar, first == Some(h), &host.icons, window_pid);
+                    if back {
+                        let more = without_icon(crate::wins::all().into_iter().map(id), &host.icons, window_pid);
+                        ask.extend(more.into_iter().filter(|w| !ask.contains(w)).collect::<Vec<_>>());
+                    }
                     (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
                 });
                 if let Some((p, i)) = dead {
@@ -666,6 +679,18 @@ mod tests {
         assert!(restart.tick(12, true, &list, owner).is_empty());
         assert_eq!(restart.tick(12, true, &list, owner), [42], "one message even for two icons");
         assert!(restart.tick(12, true, &list, owner).is_empty());
+    }
+    #[test]
+    fn ask_again_only_who_has_no_icon() {
+        // Two windows each of a program whose icon came and one whose icon did not, and one of our own.
+        let owner = |h| match h {
+            1 | 2 => 7,
+            3 | 4 => 8,
+            _ => std::process::id(),
+        };
+        let icon = Icon { hwnd: 2, ..Default::default() };
+        assert_eq!(without_icon(1..=5, &[icon], owner), [3, 4]);
+        assert_eq!(without_icon(1..=5, &[], owner), [1, 2, 3, 4]);
     }
     #[test]
     fn skip_normal_deletes_returned_icons_and_reused_windows() {
