@@ -202,6 +202,8 @@ pub struct App {
     tray_menu: Option<TrayMenu>,
     passing: Option<Passing>,
     // The world outside.
+    /// Smooth's own tray also broadcasts TaskbarCreated. Only a new Explorer bar needs new strips.
+    explorer_bar: Option<isize>,
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
     reached: Vec<isize>,
@@ -316,6 +318,7 @@ impl App {
             passing: None,
             active: false,
             tray_menu: None,
+            explorer_bar: taskbar::explorer_bars().into_iter().next().map(util::id),
             covered: vec![],
             reached: vec![],
             revealed: None,
@@ -633,6 +636,10 @@ impl App {
             Tick::Haul => self.haul(),
             Tick::Look => {
                 self.look_around();
+                // Recheck once Explorer has settled, including losses during the notification grace period.
+                for s in &mut self.screens {
+                    s.check_strip(&self.st);
+                }
                 self.after(Tick::Look, 2000);
             }
             Tick::Cover => taskbar::cover_again(),
@@ -880,6 +887,10 @@ impl App {
             }
             Ev::Explorer => {
                 self.later(Tick::TrayIcon(0), 200);
+                let Some(bar) = taskbar::explorer_bars().into_iter().next().map(util::id) else { return };
+                if self.explorer_bar.replace(bar) == Some(bar) {
+                    return;
+                }
                 // A new taskbar knows nothing about the old one, nor about our strips.
                 if !self.run.trial {
                     taskbar::cover_again();

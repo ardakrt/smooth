@@ -152,6 +152,7 @@ pub struct Overlay {
     strip: Option<Strip>,
     strip_fill: Frame,
     strip_at: Option<Instant>,
+    strip_retries: u8,
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
@@ -227,6 +228,7 @@ impl Overlay {
             strip: None,
             strip_fill,
             strip_at: None,
+            strip_retries: 0,
             bar: vec![],
             carriers: vec![],
             pop: None,
@@ -379,10 +381,14 @@ impl Overlay {
 
     /// Keep maximised windows off the bar.
     pub fn reserve(&mut self, st: &State, on: bool) {
+        self.strip_retries = 0;
         if !on {
             self.forget_strip();
             return;
         }
+        self.place_strip(st);
+    }
+    fn place_strip(&mut self, st: &State) {
         let height = (layout::STRIP * self.scale).round() as i32;
         self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, height);
         self.strip_at = Some(Instant::now());
@@ -394,8 +400,15 @@ impl Overlay {
         }
         let height = (layout::STRIP * self.scale).round() as i32;
         let top = st.cfg.bar.edge == Edge::Top;
-        if smooth_platform::taskbar::work_area(self.m.id).is_some_and(|w| smooth_platform::taskbar::strip_uncovered(w, &self.m, top, height)) {
-            self.reserve(st, true);
+        let Some(work) = smooth_platform::taskbar::work_area(self.m.id) else { return };
+        if !smooth_platform::taskbar::strip_uncovered(work, &self.m, top, height) {
+            self.strip_retries = 0;
+        } else if self.strip_retries < 5 {
+            // A stale registration can survive without reserving any space. Replace only this
+            // monitor's appbar. Limit retries so an unresponsive shell cannot move windows forever.
+            self.strip_retries += 1;
+            self.strip = None;
+            self.place_strip(st);
         }
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
@@ -443,6 +456,7 @@ impl Overlay {
         let _ = self.strip_fill.hide(Duration::ZERO);
         self.strip = None;
         self.strip_at = None;
+        self.strip_retries = 0;
     }
 
     pub fn bar_row(&self) -> impl Iterator<Item = smooth_core::layout::Placed<Island>> + Clone + '_ {
