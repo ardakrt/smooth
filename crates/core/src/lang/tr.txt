@@ -20,7 +20,7 @@
 @add_hours = sa, saat
 @add_minutes = dk, dakika
 @add_seconds = sn, saniye
-@add_timer = zamanlayıcı, zamanlayici, sayaç
+@add_timer = zamanlayıcı, zamanlayici, sayaç, sayac
 window|windows = pencere
 agent waits for you|agents wait for you = ajan seni bekliyor
 agent at work|agents at work = ajan çalışıyor
@@ -340,7 +340,7 @@ Windows shows its own banners too = Windows da bildirim gösteriyor
 You can switch them off there = Windows bildirimlerini oradan kapatabilirsiniz
 Taken over from Windows = Windows’tan devralınanlar
 Windows key = Windows tuşu
-Start, Win+1–9, Win+A, Win+N, Win+B, Win+S = Start, Win+1–9, Win+A, Win+N, Win+B, Win+S
+Start, Win+1–9, Win+A, Win+N, Win+B, Win+S = Başlat, Win+1–9, Win+A, Win+N, Win+B, Win+S
 Live window switcher; type to filter, Del closes = Canlı pencere önizlemeleri. Filtrelemek için yazın, kapatmak için Del’e basın
 Volume keys = Ses tuşları
 The pill shows the volume instead of the Windows bubble = Ses düzeyi Windows balonu yerine kapsülde görünür

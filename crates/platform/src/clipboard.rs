@@ -180,8 +180,11 @@ fn dib(b: &[u8]) -> Option<Pixels> {
         let dc = GetDC(None);
         let bmp = CreateDIBitmap(dc, Some(&h), CBM_INIT as u32, Some(b.as_ptr().add(start) as _), Some(b.as_ptr() as *const BITMAPINFO), DIB_RGB_COLORS);
         ReleaseDC(None, dc);
-        let mut p = crate::image::from_hbitmap(bmp)?;
-        let _ = DeleteObject(bmp.into());
+        let p = crate::image::from_hbitmap(bmp);
+        if !bmp.is_invalid() {
+            let _ = DeleteObject(bmp.into());
+        }
+        let mut p = p?;
         p.bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|q| q[3] = 255);
         Some(p)
     }
@@ -205,11 +208,17 @@ fn put(format: u32, data: &[u8]) -> bool {
         let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
         let p = GlobalLock(g) as *mut u8;
         if p.is_null() {
+            let _ = GlobalFree(Some(g));
             return false;
         }
         std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
         let _ = GlobalUnlock(g);
-        SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
+        if SetClipboardData(format, Some(HANDLE(g.0))).is_ok() {
+            true
+        } else {
+            let _ = GlobalFree(Some(g));
+            false
+        }
     }
 }
 pub fn write(owner: isize, c: &Clip) -> bool {

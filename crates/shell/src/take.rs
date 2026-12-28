@@ -51,20 +51,37 @@ pub fn start(link: &Link, load: Load) -> bool {
     OURS.store(true, Relaxed);
     let eyes = link.clone();
     let run = move || unsafe {
-        let ole = OleInitialize(None);
+        struct Finish {
+            link: Link,
+            me: u32,
+            ui: u32,
+            shared: bool,
+            ole: bool,
+            taken: bool,
+        }
+        impl Drop for Finish {
+            fn drop(&mut self) {
+                // SAFETY: balances AttachThreadInput and OleInitialize on this drag thread.
+                unsafe {
+                    if self.shared {
+                        let _ = AttachThreadInput(self.me, self.ui, false);
+                    }
+                    OURS.store(false, Relaxed);
+                    self.link.send(Msg::Taken(self.taken));
+                    if self.ole {
+                        OleUninitialize();
+                    }
+                }
+            }
+        }
+        // SAFETY: OleInitialize and AttachThreadInput are paired with Finish::drop on unwind or return.
+        let ole = OleInitialize(None).is_ok();
         let me = GetCurrentThreadId();
         // The button went down in one of our windows. Sharing the state of the input with that
         // thread lets this one take over the pointer.
         let shared = AttachThreadInput(me, ui, true).as_bool();
-        let done = drag(&load);
-        if shared {
-            let _ = AttachThreadInput(me, ui, false);
-        }
-        OURS.store(false, Relaxed);
-        link.send(Msg::Taken(done.unwrap_or(false)));
-        if ole.is_ok() {
-            OleUninitialize();
-        }
+        let mut finish = Finish { link, me, ui, shared, ole, taken: false };
+        finish.taken = drag(&load).unwrap_or(false);
     };
     let ok = std::thread::Builder::new().name("drag".into()).spawn(run).is_ok();
     if ok {
@@ -124,20 +141,57 @@ unsafe fn files(f: &[String]) -> Result<IDataObject> {
     }
 }
 unsafe fn text(t: &str) -> Result<IDataObject> {
+    // SAFETY: `g` is allocated with GMEM_MOVEABLE for `b.len() * 2` bytes; `copy_nonoverlapping`
+    // writes exactly that many bytes while locked. `SetData(..., true)` takes ownership only on S_OK.
     unsafe {
         let data: IDataObject = SHCreateDataObject(None, None, None)?;
         let b: Vec<u16> = t.encode_utf16().chain([0]).collect();
         let g = GlobalAlloc(GMEM_MOVEABLE, b.len() * 2)?;
         let p = GlobalLock(g) as *mut u16;
         if p.is_null() {
+            let _ = GlobalFree(Some(g));
             return Err(E_OUTOFMEMORY.into());
         }
         std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
         let _ = GlobalUnlock(g);
         let format = FORMATETC { cfFormat: CF_UNICODETEXT.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
         let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: g }, ..Default::default() };
-        // The object owns the memory from here on.
-        data.SetData(&format, &medium, true)?;
+        // The object takes ownership of the memory only when SetData succeeds.
+        if let Err(e) = data.SetData(&format, &medium, true) {
+            let _ = GlobalFree(Some(g));
+            return Err(e);
+        }
         Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_round_trips_as_utf16_hglobal() {
+        let expected = "zażółć gęślą";
+        // SAFETY: COM init/uninit are balanced on this test thread; returned STGMEDIUM is released.
+        unsafe {
+            let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let data = text(expected).unwrap();
+            let format = FORMATETC { cfFormat: CF_UNICODETEXT.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let mut medium = data.GetData(&format).unwrap();
+            assert_eq!(medium.tymed, TYMED_HGLOBAL.0 as u32);
+            let g = medium.u.hGlobal;
+            let n = GlobalSize(g) / 2;
+            let p = GlobalLock(g) as *const u16;
+            assert!(!p.is_null());
+            let wide = std::slice::from_raw_parts(p, n);
+            let len = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+            let actual = String::from_utf16(&wide[..len]).unwrap();
+            let _ = GlobalUnlock(g);
+            ReleaseStgMedium(&mut medium);
+            if init.is_ok() {
+                CoUninitialize();
+            }
+            assert_eq!(actual, expected);
+        }
     }
 }
