@@ -509,7 +509,9 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, reserved: bool) -
                 // `--render bar out.png reserved`: an app abuts the bar instead of the wallpaper.
                 if reserved {
                     p.fill(rect(0.0, 0.0, w, h - layout::STRIP), 0.0, st.pal.solid);
-                    p.fill(rect(0.0, h - layout::STRIP, w, layout::STRIP), 0.0, crate::overlay::Overlay::strip_color(st));
+                    if st.cfg.bar.taskbar_background {
+                        p.fill(rect(0.0, h - layout::STRIP, w, layout::STRIP), 0.0, crate::overlay::Overlay::strip_color(st));
+                    }
                 }
                 let all = layout::islands(st, sh, &mut ctx, None);
                 if st.editing_bar.is_some() {

@@ -288,6 +288,12 @@ fn rows(l: &mut List, p: Page) {
                     l.ui.slider(r, cfg.look.blur as f32 / 24.0, None, tr("Blur"), Slide::Blur);
                 }
             }
+            let background_hint = if !cfg.general.replace_taskbar || cfg.bar.hide != Hide::Never || !cfg.bar.reserve_space {
+                tr("Requires a fixed bar with space reserved")
+            } else {
+                tr("Fill the gaps with the theme colour when a window meets the bar")
+            };
+            l.toggle(tr("Taskbar background"), background_hint, cfg.bar.taskbar_background, |c| c.bar.taskbar_background ^= true);
             l.toggle(tr("Shadow"), tr("Soft dark glow behind the bar and panels"), cfg.look.shadow, |c| c.look.shadow ^= true);
             if cfg.look.shadow {
                 if let Some(q) = l.row(tr("Shadow radius"), tr("How far the shadow spreads and blurs"), 230.0) {

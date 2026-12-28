@@ -251,6 +251,8 @@ pub struct Bar {
     pub last_auto_hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
+    /// Fill the reserved space when a window reaches it. Independent of the island material.
+    pub taskbar_background: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
@@ -471,6 +473,7 @@ impl Default for Bar {
             hide: Hide::Never,
             last_auto_hide: Hide::Covered,
             reserve_space: true,
+            taskbar_background: false,
             icon_size: 26.0,
             magnify: true,
             middle_click_closes: false,
@@ -816,6 +819,15 @@ mod tests {
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
+    }
+    #[test]
+    fn taskbar_background_is_opt_in_and_independent_of_reservation() {
+        let mut c = Config::parse("[bar]\nreserve_space = true");
+        assert!(!c.bar.taskbar_background);
+        c.bar.taskbar_background = true;
+        let saved = Config::parse(&toml::to_string(&c).unwrap());
+        assert!(saved.bar.taskbar_background && saved.bar.reserve_space);
+        assert_eq!(saved.look, c.look);
     }
     #[test]
     fn auto_hide_restores_the_previous_mode_across_restarts() {

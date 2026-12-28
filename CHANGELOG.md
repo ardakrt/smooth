@@ -5,6 +5,10 @@ those who use Smooth: what they will notice, in plain words.
 
 ## 0.6.5
 
+### Görev çubuğu arka planı
+
+- Ayarlar → Görünüm bölümünden görev çubuğu arka planını açabilirsiniz. Varsayılan olarak boşluklar saydam kalır. Açtığınızda pencerenin sabit çubuğa dayandığı ekranda boşluklar tema rengiyle dolar.
+
 ### Bildirim alanı simgeleri
 
 - Smooth, açılışta kaybolan simgeleri ilgili uygulamalardan yeniden istiyor. Sonradan gelen simge güncellemeleri de işleniyor.
@@ -14,6 +18,10 @@ those who use Smooth: what they will notice, in plain words.
 
 - Smooth retries missing tray icons at startup and can recover icons from later updates.
 - Monochrome icons adapt to light and dark themes while preserving coloured badges.
+
+### Taskbar background
+
+- In Settings → Appearance, you can fill the gaps behind the fixed bar when a window reaches it. The background stays transparent by default.
 
 ## 0.6.4
 

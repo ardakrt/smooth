@@ -2482,6 +2482,9 @@ impl App {
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
+        } else if was.bar.taskbar_background != now.bar.taskbar_background {
+            // Redraw the fill without re-registering AppBars or moving maximised windows.
+            self.look_around();
         } else if was.bar.enabled(Island::Pill) != now.bar.enabled(Island::Pill) {
             self.aside();
         }

@@ -424,16 +424,12 @@ impl Overlay {
         }
     }
     pub(crate) fn strip_color(st: &State) -> Color {
-        // Keep the AppBar reservation, but let the real desktop show between islands.
-        if Self::liquid(st).is_some() {
-            return Color::BLACK.alpha(0.0);
-        }
         st.pal.solid.mix(if st.pal.dark { Color::BLACK } else { Color::WHITE }, 0.65)
     }
 
     /// Leave the wallpaper alone on a bare desktop, and in all auto-hide modes.
     pub fn strip_background(&self, st: &State, full: bool, motion: Motion) {
-        if self.strip.is_none() || full || self.style.liquid.is_some() {
+        if !st.cfg.bar.taskbar_background || self.strip.is_none() || full {
             let _ = self.strip_fill.hide(Duration::ZERO);
             return;
         }
