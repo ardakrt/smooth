@@ -281,8 +281,8 @@ impl App {
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
-        let windows = match &spot {
-            Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
+        let windows = match (&spot, hit) {
+            (Some((Act::App(id), _)), Some((win, Slot::Bar(_), _))) => self.index(win).filter(|&n| !self.st.windows_on(id, self.screens[n].m.id).is_empty()).map(|_| id.clone()),
             _ => None,
         };
         if self.soft {
@@ -323,7 +323,7 @@ impl App {
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         let mon = self.screens[n].m.id;
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
-            if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
+            if !self.st.windows_on(id, mon).is_empty() {
                 if self.soft || self.shown.panel.is_none() {
                     self.open_soft(What::Windows(id.clone()), mon, r);
                 }
@@ -1156,12 +1156,20 @@ impl App {
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    let raw: Vec<_> = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    let fg = wins::root_owner(wins::foreground());
+                    let on_desktop = wins::is_desktop(fg) || self.screens.iter().any(|s| s.input == fg) || wins::desktop_above(fg);
+                    self.switch_all = if on_desktop { order_switch(&raw, &self.mru) } else { raw };
                     self.st.switch = self.switch_all.clone();
                     self.st.selected = 0;
                     self.st.drafts.remove(&Field::Filter);
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
+                    // From the desktop the first entry is already the desired window.
+                    if !back && (on_desktop || !self.st.wins.first().is_some_and(|w| w.hwnd == fg && !w.minimized)) {
+                        self.choose(0);
+                        return;
+                    }
                 }
                 self.choose(if back { -1 } else { 1 });
             }
@@ -1400,9 +1408,22 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
     }
 }
 
+/// Put the last used windows first, then any windows we have never seen activated.
+fn order_switch(wins: &[isize], mru: &[isize]) -> Vec<isize> {
+    let mut unseen: std::collections::HashSet<_> = wins.iter().copied().collect();
+    mru.iter().chain(wins).copied().filter(|h| unseen.remove(h)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn order_switch_keeps_last_active_app_first_after_win_d() {
+        let windows = [20, 30, 10, 40];
+        assert_eq!(order_switch(&windows, &[10, 30, 99]), vec![10, 30, 20, 40]);
+        assert_eq!(order_switch(&windows, &[]), windows);
+    }
 
     #[test]
     fn win_b_skips_controls_and_hidden_icons() {

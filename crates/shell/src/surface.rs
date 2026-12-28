@@ -692,11 +692,7 @@ impl Page {
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
         // Within a list the highlight slides, across the page it does not.
-        let near = |f: &Frame, r: Rect| {
-            spring.filter(|_| {
-                f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
-            })
-        };
+        let near = |f: &Frame, r: Rect| spring.filter(|_| f.at().is_some_and(|a| hover_neighbors(a, r)));
         let mut done = [false; 2];
         match glow {
             Some((Place::Chrome(_), r, q)) => {
@@ -915,9 +911,26 @@ impl Surface {
     }
 }
 
+fn hover_neighbors(a: Rect, r: Rect) -> bool {
+    // Rounding both edges in px can give equal logical slots widths one pixel apart.
+    let dx = (a.cx() - r.cx()).abs();
+    let dy = (a.cy() - r.cy()).abs();
+    (a.w - r.w).abs() <= 1.0 && dx.min(dy) < 1.0 && dx.hypot(dy) < r.w.max(r.h) * 1.6
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tray_hover_slides_in_both_directions_at_110_dpi() {
+        let [a, b, c] = [5.0, 37.0, 69.0].map(|x| px(rect(x, 0.0, 32.0, 32.0), 110.0 / 96.0));
+        for (from, to) in [(a, b), (b, a), (b, c), (c, b)] {
+            assert!(hover_neighbors(from, to));
+        }
+        assert!(!hover_neighbors(a, c));
+        assert!(!hover_neighbors(a, b.offset(0.0, 2.0)));
+        assert!(!hover_neighbors(a, rect(b.x, b.y, a.w + 2.0, b.h)));
+    }
     #[test]
     fn strips_meet_without_sharing_a_pixel() {
         for screen in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {

@@ -568,14 +568,18 @@ impl Overlay {
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
+            let from = layout::anchored(&p.what, p.from, &places);
             match &p.what {
                 What::BarEditor => layout::editor(cx.ctx, st.cfg.bar.edge),
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
-                What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                w if st.cfg.bar.floating_panels && panel_owner(w, &st.cfg.bar).is_some() => layout::popover(st, cx.ctx, p.from, s),
-                _ => layout::above(st, cx.ctx, p.from, s, 10.0),
+                What::Tip(_) => {
+                    let gap = if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 + (st.cfg.bar.icon_size - 26.0).max(0.0) * 0.6 } else { 9.0 };
+                    layout::above(st, cx.ctx, p.from, s, gap)
+                }
+                w if st.cfg.bar.floating_panels && panel_owner(w, &st.cfg.bar).is_some() => layout::popover(st, cx.ctx, from, s),
+                _ => layout::above(st, cx.ctx, from, s, 10.0),
             }
         };
         let pop = if st.editing_bar.is_some() && self.side == Side::Here && !self.kept_off && panel.is_none() {
@@ -590,7 +594,7 @@ impl Overlay {
                     let r = rect_of(&p);
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
-                    let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
+                    let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)) | (What::Tip(_), What::Tip(_)));
                     s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
                 }
                 (None, Some(p)) => {

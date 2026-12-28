@@ -1,5 +1,5 @@
 //! Where the islands of one screen go.
-use crate::state::{Pill, State};
+use crate::state::{Pill, State, What};
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
@@ -128,6 +128,16 @@ pub fn editor(ctx: Ctx, edge: Edge) -> Rect {
     let w = (ctx.w - 2.0 * MARGIN).clamp(1.0, 584.0);
     let h = 54.0;
     rect(((ctx.w - w) * 0.5).round(), if edge == Edge::Bottom { ctx.h - 88.0 - h } else { 88.0 }, w, h)
+}
+
+/// Closing the previous panel can move the island under the next one.
+pub fn anchored(what: &What, from: Rect, places: &[(Island, Rect)]) -> Rect {
+    let island = match what {
+        What::Weather => Island::Status,
+        What::Widget(i) if *i != Island::Apps => *i,
+        _ => return from,
+    };
+    places.iter().find(|(k, _)| *k == island).map(|(_, r)| *r).unwrap_or(from)
 }
 
 /// A panel of size `s` that floats next to `from`, away from the edge.

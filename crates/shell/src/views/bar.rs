@@ -356,7 +356,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(8.0);
                     f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
                     f.gap(3.0);
-                    f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
+                    f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), 12.5, 400, c.dim);
                 }
                 if let Some(m) = &st.mouse {
                     f.gap(8.0);
@@ -370,7 +370,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     };
                     f.icon('\u{E962}', 15.0, ink);
                     f.gap(3.0);
-                    f.sized(&smooth_core::i18n::percent(m.percent), "88%", 12.5, 400, if low && !st.mouse_stale { c.bad } else { c.dim });
+                    f.sized(&smooth_core::i18n::percent(m.percent), &percent(1.0), 12.5, 400, if low && !st.mouse_stale { c.bad } else { c.dim });
                     if m.charging == Some(true) && !st.mouse_stale {
                         f.gap(2.0);
                         f.icon(g::BOLT, 11.0, c.accent);
@@ -397,7 +397,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
             gauge(f, v, g::MEMORY);
             f.gap(8.0);
-            f.sized(&percent(v), "88%", 13.0, 600, c.text);
+            f.sized(&percent(v), &percent(1.0), 13.0, 600, c.text);
             f.gap(6.0);
             f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
         }
@@ -405,7 +405,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let v = st.stats.cpu;
             f.icon(g::CPU, 15.0, c.dim);
             f.gap(7.0);
-            f.sized(&percent(v), "88%", 13.0, 600, c.text);
+            f.sized(&percent(v), &percent(1.0), 13.0, 600, c.text);
             f.gap(8.0);
             f.add(52.0, |ui, r| {
                 let mut h: Vec<f32> = st.cpu.iter().copied().collect();
@@ -429,7 +429,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 DiskShows::Activity => {
                     gauge(f, d.busy, g::DISK);
                     f.gap(8.0);
-                    f.sized(&percent(d.busy), "88%", 13.0, 600, c.text);
+                    f.sized(&percent(d.busy), &percent(1.0), 13.0, 600, c.text);
                 }
             }
         }
@@ -502,7 +502,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         if part {
                             f.gap(if cfg.names || cfg.logos { 5.0 } else { 7.0 });
                         }
-                        f.sized(&percent(shown), "88%", 13.0, 600, c.text);
+                        f.sized(&percent(shown), &percent(1.0), 13.0, 600, c.text);
                     }
                 } else {
                     f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, shown, load_color(&c, v), load_track(&c, v)));
@@ -511,7 +511,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         f.text(&p.name, 12.5, 400, c.dim);
                         f.gap(5.0);
                     }
-                    f.sized(&percent(shown), "88%", 13.0, 600, c.text);
+                    f.sized(&percent(shown), &percent(1.0), 13.0, 600, c.text);
                 }
             }
             if !any {
@@ -629,12 +629,12 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let label = badge_label(&name, badge);
             let s = ui.spot(r.center(38.0, 34.0), &format!("{label}{open}"), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-            s.tip = Some(label);
+            s.tip = st.cfg.bar.labels.then_some(label);
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
             let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
-            let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
-            let draw = Drawn::App(ui.st.icon(key), name, badge);
+            let picture = st.cfg.bar.icons.get(&t.id).and_then(|path| st.icon(path)).or_else(|| st.icon(&t.id));
+            let draw = Drawn::App(picture, name, badge);
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon.inset(-APP_PAD_X, -APP_PAD_Y), draw, magnify: true });
             if !t.windows.is_empty() {
                 let w = if on {
@@ -709,9 +709,31 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
+#[derive(Debug, PartialEq)]
+struct VolumeLayout {
+    pad: f32,
+    gap: f32,
+    track: f32,
+}
+fn volume_layout(target: f32, icon_w: f32, text_w: f32) -> VolumeLayout {
+    let room = |pad: f32, gap: f32| target - 2.0 * pad - 2.0 * gap - icon_w - text_w;
+    if room(16.0, 12.0) >= 60.0 {
+        return VolumeLayout { pad: 16.0, gap: 12.0, track: room(16.0, 12.0) };
+    }
+    if room(12.0, 8.0) >= 24.0 {
+        return VolumeLayout { pad: 12.0, gap: 8.0, track: room(12.0, 8.0) };
+    }
+    let gap = 6.0;
+    let pad = ((target - icon_w - text_w - gap) / 2.0).max(0.0);
+    VolumeLayout { pad, gap, track: 0.0 }
+}
+
 fn pill(f: &mut Flow, st: &State) {
+    pill_body(f, st, st.pill());
+}
+fn pill_body(f: &mut Flow, st: &State, which: Pill) {
     let c = f.c;
-    match st.pill() {
+    match which {
         Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
@@ -866,18 +888,30 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(18.0);
         }
         Pill::Volume => {
+            let mut base = Flow { ui: None, sh: f.sh, c: f.c, x: 0.0, h: PILL_H };
+            let previous = st.pill_base();
+            // With greetings off there is no idle pill to match.
+            if previous != Pill::Idle || st.cfg.bar.greeting || st.editing_bar.is_some() {
+                pill_body(&mut base, st, previous);
+            }
+            let target = if base.x > 0.0 { base.x.ceil() } else { 242.0 };
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };
-            f.gap(16.0);
+            let label = percent(v);
+            let text_w = f.sh.measure(&label, 13.0, 600, None).0.max(f.sh.measure(&percent(1.0), 13.0, 600, None).0).ceil() + 1.0;
+            let layout = volume_layout(target, 18.0, text_w);
+            f.gap(layout.pad);
             f.icon(volume_glyph(st), 16.0, c.text);
-            f.gap(12.0);
-            f.add(130.0, |ui, r| {
-                let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
-                ui.p.fill(b, 3.0, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
-            });
-            f.gap(12.0);
-            f.sized(&percent(v), "100%", 13.0, 600, c.text);
-            f.gap(16.0);
+            f.gap(layout.gap);
+            if layout.track > 0.0 {
+                f.add(layout.track, |ui, r| {
+                    let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
+                    ui.p.fill(b, 3.0, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
+                });
+                f.gap(layout.gap);
+            }
+            f.add(text_w, |ui, r| ui.text(&label, r, 13.0, 600, c.text));
+            f.gap(layout.pad);
         }
         Pill::Next(start, title) => {
             let min = (start - st.now + 59) / 60;
@@ -945,5 +979,26 @@ mod tests {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+
+    #[test]
+    fn volume_layout_matches_target_width_across_wide_narrow_and_compact_pills() {
+        let (icon_w, text_w) = (18.0, 36.0);
+        let total = |l: &super::VolumeLayout| 2.0 * l.pad + icon_w + text_w + if l.track > 0.0 { 2.0 * l.gap + l.track } else { l.gap };
+
+        let wide = super::volume_layout(280.0, icon_w, text_w);
+        assert_eq!(wide.pad, 16.0);
+        assert_eq!(wide.gap, 12.0);
+        assert_eq!(total(&wide), 280.0);
+
+        let narrow = super::volume_layout(145.0, icon_w, text_w);
+        assert_eq!(narrow.pad, 12.0);
+        assert_eq!(narrow.gap, 8.0);
+        assert!(narrow.track >= 24.0);
+        assert_eq!(total(&narrow), 145.0);
+
+        let compact = super::volume_layout(105.0, icon_w, text_w);
+        assert_eq!(compact.track, 0.0);
+        assert_eq!(total(&compact), 105.0);
     }
 }

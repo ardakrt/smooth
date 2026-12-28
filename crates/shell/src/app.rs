@@ -220,6 +220,8 @@ pub struct App {
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
+    /// Window activation order survives Show Desktop, unlike the Z-order.
+    pub mru: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -326,6 +328,7 @@ impl App {
             tray_click: None,
             starting: vec![],
             switch_all: vec![],
+            mru: vec![],
             pasting: None,
             flight: None,
             shots: Default::default(),
@@ -991,6 +994,10 @@ impl App {
         if self.screens.iter().any(|s| s.input == h) || h == 0 {
             return;
         }
+        if self.mru.first() != Some(&h) && self.st.wins.iter().any(|w| w.hwnd == h && !w.minimized) && !wins::is_desktop(h) && !wins::shell_overlay(h) && !wins::desktop_above(h) {
+            self.mru.retain(|&old| old != h);
+            self.mru.insert(0, h);
+        }
         if self.st.active != h {
             self.screen_time();
             self.st.active = h;
@@ -1347,6 +1354,10 @@ impl App {
                     self.st.wanted.borrow_mut().remove(&format!("{}{path}", crate::icons::FACE));
                     self.set(move |c| c.look.logo = path.clone());
                 } else {
+                    // The user may have replaced the file at the same path.
+                    self.st.icons.borrow_mut().remove(&path);
+                    self.st.wanted.borrow_mut().remove(&path);
+                    self.dirty |= topic::ICONS;
                     self.set(move |c| {
                         c.bar.icons.insert(id.clone(), path.clone());
                     });
@@ -1665,6 +1676,7 @@ impl App {
             self.dirty |= topic::APPS;
         }
         st.attention.retain(|h| owner.contains_key(h));
+        self.mru.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
