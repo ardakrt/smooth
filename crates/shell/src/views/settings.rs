@@ -209,6 +209,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Steam => tr("Download notifier"),
         Island::Custom => tr("Custom widgets"),
     }
 }
@@ -294,6 +295,15 @@ fn rows(l: &mut List, p: Page) {
                 tr("Fill the gaps with the theme colour when a window meets the bar")
             };
             l.toggle(tr("Taskbar background"), background_hint, cfg.bar.taskbar_background, |c| c.bar.taskbar_background ^= true);
+            if cfg.bar.taskbar_background {
+                let title = tr("Background opacity");
+                if let Some(q) = l.row(title, "", 254.0) {
+                    let r = rect(q.right() - 246.0, q.cy() - 15.0, 190.0, 30.0);
+                    l.ui.slider(r, cfg.bar.taskbar_opacity as f32 / 100.0, None, title, Slide::TaskbarOpacity);
+                    let amount = smooth_core::i18n::percent(cfg.bar.taskbar_opacity);
+                    l.ui.center(&amount, rect(r.right() + 6.0, r.y, 50.0, 30.0), 13.0, 600, l.ui.c.text);
+                }
+            }
             l.toggle(tr("Shadow"), tr("Soft dark glow behind the bar and panels"), cfg.look.shadow, |c| c.look.shadow ^= true);
             if cfg.look.shadow {
                 if let Some(q) = l.row(tr("Shadow radius"), tr("How far the shadow spreads and blurs"), 230.0) {
@@ -352,6 +362,8 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
             l.toggle(tr("Mouse battery"), tr("A wireless mouse's charge beside the laptop's, asked of its dongle every few minutes"), cfg.bar.mouse_battery, |c| c.bar.mouse_battery ^= true);
+            let downloads = cfg.bar.enabled(Island::Steam);
+            l.switch(tr("Download notifier"), tr("Show active Steam and browser downloads"), downloads, Act::Set(Rc::new(move |c| c.bar.show(Island::Steam, !downloads))));
             l.button(tr("Islands"), tr("Visibility, order and greeting"), tr("Arrange islands"), Act::Open(What::Settings(Page::Islands)));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             if cfg.bar.enabled(Island::Disk) {
@@ -629,6 +641,7 @@ fn island_icon(i: Island) -> char {
         Island::ScreenTime => g::TIMER,
         Island::Wallpaper => g::PICTURE,
         Island::ShowDesktop => g::SCREEN,
+        Island::Steam => g::DOWNLOAD,
         Island::Custom => g::CODE,
     }
 }

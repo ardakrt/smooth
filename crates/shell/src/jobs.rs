@@ -62,6 +62,7 @@ pub enum Msg {
     Lyrics(String, Option<Lyrics>),
     Readings(Vec<Reading>),
     Mouse(Option<os::mouse::Mouse>),
+    Steam(Option<smooth_core::steam::Progress>, Option<Arc<Pixels>>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -209,6 +210,7 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
+    pub network: bool,
     pub top: Option<bool>,
 }
 
@@ -222,7 +224,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
             }
-            let now = s.sample(ask.disks, ask.disk_activity);
+            let now = s.sample_with(ask.disks, ask.disk_activity, ask.network);
             let list = match ask.top {
                 Some(m) => Some(s.top(6, m)),
                 None => {
@@ -795,6 +797,35 @@ pub fn mouse(link: &Link) {
     let link = link.clone();
     thread("mouse", move || {
         link.send(Msg::Mouse(os::mouse::battery()));
+    });
+}
+
+/// Follows active Steam, Chromium, and Firefox downloads (prefers active Steam, then browser, then paused Steam).
+pub fn steam(link: &Link) {
+    struct Watches {
+        steam: Option<os::steam::Watch>,
+        browser: os::downloads::Watch,
+    }
+    static WATCH: Mutex<Option<Watches>> = Mutex::new(None);
+    let link = link.clone();
+    thread("downloads", move || {
+        let mut guard = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        let w = guard.get_or_insert_with(|| Watches { steam: os::steam::Watch::new(), browser: os::downloads::Watch::new() });
+        let sp = w.steam.as_mut().and_then(|s| s.look());
+        let bp = w.browser.look();
+        let (p, picture) = match (sp, bp) {
+            (Some(s), _) if !s.paused => {
+                let pic = w.steam.as_ref().and_then(|s| s.picture());
+                (Some(s), pic)
+            }
+            (_, Some(b)) => (Some(b), None),
+            (Some(s), None) => {
+                let pic = w.steam.as_ref().and_then(|s| s.picture());
+                (Some(s), pic)
+            }
+            (None, None) => (None, None),
+        };
+        link.send(Msg::Steam(p, picture));
     });
 }
 

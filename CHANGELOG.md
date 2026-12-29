@@ -5,14 +5,37 @@ those who use Smooth: what they will notice, in plain words.
 
 ## 0.6.5
 
+### Müzik ve indirmeler
+
+- Şarkının üzerine gelince oynatma kontrolleri açılır. Destekleyen oynatıcılarda karıştırma ve tekrar seçenekleri de görünür.
+- Ayarlar → Çubuk → İndirme takibi ile Steam ve tarayıcı indirmelerini takip edebilirsiniz. Bu özellik varsayılan olarak kapalıdır. Açıldığında Steam kayıtlarını, İndirilenler klasörünü ve tarayıcıların indirme bilgilerini bilgisayarınızda okur.
+
+### Düzeltmeler
+
+- Bir monitörde oyun açıkken diğer monitördeki çubuğa yapılan tıklamaların arkadaki pencereye geçmesi önlendi.
+- Şarkı değişimlerinde çubuğun genişliği sabit tutuluyor. Bildirim alanı simgelerinin konumu fareyle üzerine gelince güncelleniyor.
+- Boştayken gereksiz çizim ve sistem ölçümleri azaltıldı. Mikrofon ve kamera bildirimleri ayrı işleniyor.
+- Büyük pano görsellerinin bellek kullanımı sınırlandı. Çökme sonrasında ikinci bir Smooth örneğinin açılmasına karşı koruma eklendi.
+
 ### Görev çubuğu arka planı
 
-- Ayarlar → Görünüm bölümünden görev çubuğu arka planını açabilirsiniz. Varsayılan olarak boşluklar saydam kalır. Açtığınızda pencerenin sabit çubuğa dayandığı ekranda boşluklar tema rengiyle dolar.
+- Ayarlar → Görünüm bölümünden görev çubuğu arka planını açabilirsiniz. Varsayılan olarak boşluklar saydam kalır. Açtığınızda pencerenin sabit çubuğa dayandığı ekranda boşluklar tema rengiyle dolar. Arka plan yoğunluğunu %0 ile %100 arasında ayarlayabilirsiniz. Bu ayar cam efektini değiştirmez.
 
 ### Bildirim alanı simgeleri
 
 - Smooth, açılışta kaybolan simgeleri ilgili uygulamalardan yeniden istiyor. Sonradan gelen simge güncellemeleri de işleniyor.
 - Koyu temada siyah, açık temada beyaz kalan tek renkli simgelerin kontrastı otomatik ayarlanıyor. Renkli simgeler ve bildirim rozetleri kendi renklerini koruyor.
+
+### Music and downloads
+
+- Hover over a track for playback controls on that screen. Shuffle and repeat appear when supported by the player.
+- Settings → Bar → Download notifier tracks Steam and browser downloads. It is off by default. When enabled, it reads local Steam logs, the Downloads folder and browser download metadata.
+
+### Fixes
+
+- Keep the second screen clickable while gaming and keep the bar stable between tracks. Tray icons report their position on hover for apps that use the mouse wheel.
+- Reduce idle drawing and system sampling, and handle microphone and camera changes separately.
+- Limit memory used by large clipboard images and avoid duplicate restarts after a crash.
 
 ### Tray icons
 
@@ -21,7 +44,7 @@ those who use Smooth: what they will notice, in plain words.
 
 ### Taskbar background
 
-- In Settings → Appearance, you can fill the gaps behind the fixed bar when a window reaches it. The background stays transparent by default.
+- In Settings → Appearance, you can fill the gaps behind the fixed bar when a window reaches it. The background stays transparent by default. Once enabled, its opacity can be set independently of the glass effect from 0% to 100%.
 
 ## 0.6.4
 

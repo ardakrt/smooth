@@ -435,6 +435,34 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::SteamHold(on) => {
+                // Optimistically show the requested state; the next poll confirms it.
+                if let Some(p) = &mut self.st.steam {
+                    (p.paused, p.speed, p.disk_speed) = (on, 0.0, 0.0);
+                }
+                self.dirty |= topic::STEAM;
+                util::thread("steam hold", move || smooth_platform::steam::hold(on));
+                self.cancel(Tick::Steam);
+                self.after(Tick::Steam, 2000);
+            }
+            Act::Steam => {
+                // Bring Steam forward immediately if already open, then navigate to downloads.
+                let own = |w: &&wins::Win| w.title == "Steam" && ["\\steamwebhelper.exe", "\\steam.exe"].iter().any(|e| w.exe.to_lowercase().ends_with(e));
+                let window = self.st.wins.iter().find(own).map(|w| w.hwnd);
+                match window {
+                    Some(h) => {
+                        self.close(false);
+                        wins::activate(h);
+                    }
+                    None => {
+                        self.expect();
+                        self.close(false);
+                    }
+                }
+                util::thread("open", || {
+                    util::open("steam://open/downloads");
+                });
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);

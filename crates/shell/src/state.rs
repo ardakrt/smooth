@@ -149,6 +149,7 @@ pub enum Slide {
     ShadowRadius,
     ShadowOpacity,
     Blur,
+    TaskbarOpacity,
     GlassIntensity,
     GlassRefraction,
     GlassDepth,
@@ -260,6 +261,9 @@ pub enum Act {
     WallEngine(WallCmd),
     ScreenDay(i64),
     Url(String),
+    SteamHold(bool),
+    /// Its downloads, in the window it has open if there is one.
+    Steam,
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -417,6 +421,9 @@ pub struct State {
     pub wanted: RefCell<HashSet<String>>,
     pub thumb_failed: RefCell<HashSet<isize>>,
 
+    pub pill_hover: bool,
+    pub pill_screen: Option<isize>,
+    pub pill_btn_alpha: f32,
     pub track: Option<os::media::Track>,
     pub lyrics: Option<(String, smooth_core::lyrics::Lyrics)>,
     pub players: Vec<os::media::Player>,
@@ -427,6 +434,12 @@ pub struct State {
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub mouse: Option<os::mouse::Mouse>,
+    pub steam: Option<smooth_core::steam::Progress>,
+    pub steam_picture: Option<(Arc<Pixels>, Rc<Bitmap>)>,
+    /// How fast the Steam download has been, sampled every two seconds.
+    pub steam_speeds: VecDeque<f32>,
+    /// How fast Steam has written to disk, aligned sample-for-sample with `steam_speeds`.
+    pub steam_disk_speeds: VecDeque<f32>,
     pub mouse_stale: bool,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
@@ -523,6 +536,9 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             thumb_failed: Default::default(),
+            pill_hover: false,
+            pill_screen: None,
+            pill_btn_alpha: 0.0,
             track: None,
             lyrics: None,
             players: vec![],
@@ -533,6 +549,10 @@ impl State {
             net: Default::default(),
             battery: None,
             mouse: None,
+            steam: None,
+            steam_picture: None,
+            steam_speeds: VecDeque::new(),
+            steam_disk_speeds: VecDeque::new(),
             mouse_stale: false,
             screens: vec![],
             mode: None,
@@ -758,6 +778,12 @@ impl State {
         } else {
             Pill::Idle
         }
+    }
+    /// Keep the pill while a session disappears briefly or would give way to an event or agent.
+    pub fn hold_track(&self, next: Option<&os::media::Track>) -> bool {
+        let Some(current) = &self.track else { return false };
+        let Some(next) = next else { return true };
+        current.playing && !next.playing && current.app == next.app && (self.next_event().is_some() || !self.busy_agents().is_empty())
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {

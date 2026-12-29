@@ -106,6 +106,7 @@ impl App {
         if self.switch_cursor.is_some() && pointer_moved(&mut self.switch_cursor, pos) && matches!(self.hover, Some((_, Slot::Sheet, _))) {
             // Re-evaluate hover if a synthetic move already cached the spot under the still cursor.
             self.hover = None;
+            self.set_pill_hover(false);
         }
         if matches!(self.grab, Grab::Window) {
             return self.haul();
@@ -227,6 +228,15 @@ impl App {
         }
     }
 
+    fn hover_tray(&self, n: usize, r: Rect, i: usize, (x, y): (f32, f32)) {
+        let Some(t) = self.st.tray.get(i) else { return };
+        let screen = &self.screens[n];
+        let pt = |px: f32, py: f32| (screen.m.x + (px * screen.scale).round() as i32, screen.m.y + (py * screen.scale).round() as i32);
+        let (sx, sy) = pt(x, y);
+        let ((left, top), (right, bottom)) = (pt(r.x, r.y), pt(r.right(), r.bottom()));
+        smooth_platform::tray::hover(t, sx, sy, windows::Win32::Foundation::RECT { left, top, right, bottom });
+    }
+
     /// The pointer is at a point of screen `n`, or has left it.
     pub fn point(&mut self, n: usize, at: Option<(f32, f32)>) {
         let win = self.screens[n].input;
@@ -237,9 +247,22 @@ impl App {
             if let (true, Some((x, _))) = (over_apps, at) {
                 self.screens[n].lens_to(x);
             }
+            if let (Some((_, slot, Some(place))), Some(pos)) = (hit, at) {
+                if let Some((s, r)) = self.screens[n].spot(slot, place) {
+                    if let Act::Tray(i) = s.act {
+                        self.hover_tray(n, r, i, pos);
+                    }
+                }
+            }
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
+        let on_pill = matches!(hit, Some((_, Slot::Bar(Island::Pill), _)));
+        if on_pill && self.st.pill_screen != Some(self.screens[n].m.id) {
+            self.st.pill_screen = Some(self.screens[n].m.id);
+            self.dirty |= topic::PILL;
+        }
+        self.set_pill_hover(on_pill);
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {
@@ -261,10 +284,15 @@ impl App {
                 self.screens[n].magnify(at.map(|a| a.0), self.motion);
             }
         }
-        let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
-        win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
+        let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, r)| (s.clone(), r));
+        if let (Some((s, r)), Some(pos)) = (&spot, at) {
+            if let Act::Tray(i) = s.act {
+                self.hover_tray(n, *r, i, pos);
+            }
+        }
+        win::text_cursor(spot.as_ref().is_some_and(|(s, _)| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
-        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
+        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|(s, _)| &s.act)) {
             if self.switch_cursor.is_none() {
                 if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
                     self.st.selected = i;
@@ -272,7 +300,7 @@ impl App {
                 }
             }
         }
-        self.previews(hit, spot.map(|s| (s.act, s.tip)));
+        self.previews(hit, spot.map(|(s, _)| (s.act, s.tip)));
     }
 
     /// Tooltips, and pictures of an app's windows when pointing at it.
@@ -410,7 +438,8 @@ impl App {
                 Grab::Text(*f, slot)
             }
             _ => {
-                if button == Button::Left && matches!(slot, Slot::Bar(_)) {
+                let child_btn = matches!(spot.act, Act::Media(_) | Act::TimerPause);
+                if button == Button::Left && matches!(slot, Slot::Bar(_)) && !child_btn {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
@@ -584,6 +613,7 @@ impl App {
             Slide::ShadowRadius => self.set(|c| c.look.shadow_radius = (64.0 * v).round()),
             Slide::ShadowOpacity => self.set(|c| c.look.shadow_opacity = v),
             Slide::Blur => self.set(|c| c.look.blur = (v * 24.0).round() as u32),
+            Slide::TaskbarOpacity => self.set(|c| c.bar.taskbar_opacity = (v.clamp(0.0, 1.0) * 100.0).round() as u8),
             Slide::GlassIntensity => self.set(|c| c.look.glass_intensity = (v * 100.0).round()),
             Slide::GlassRefraction => self.set(|c| c.look.glass_refraction = (v * 100.0).round()),
             Slide::GlassDepth => self.set(|c| c.look.glass_depth = (4.0 + 56.0 * v).round()),
@@ -674,7 +704,13 @@ impl App {
         }
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
-        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
+        if let Some((s, r)) = place.and_then(|p| self.screens[n].spot(slot, p)) {
+            if let Act::Tray(i) = s.act {
+                self.hover_tray(n, r, i, (x, y));
+                return;
+            }
+        }
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         if bar {
             // Fine wheels send many small steps.
@@ -691,6 +727,7 @@ impl App {
             s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
         });
         self.hover = None;
+        self.set_pill_hover(false);
         self.point(n, Some((x, y)));
         self.point_clip();
     }
@@ -1063,6 +1100,7 @@ impl App {
         }
         if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
             self.hover = None;
+            self.set_pill_hover(false);
         }
         if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
             if let Some((n, slot)) = self.front() {

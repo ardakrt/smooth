@@ -119,6 +119,8 @@ pub enum Island {
     Tray,
     ShowDesktop,
     Custom,
+    /// Only shown while a Steam or browser download is active.
+    Steam,
 }
 
 impl Island {
@@ -137,6 +139,7 @@ impl Island {
         Island::Tray,
         Island::ShowDesktop,
         Island::Custom,
+        Island::Steam,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -253,6 +256,7 @@ pub struct Bar {
     pub reserve_space: bool,
     /// Fill the reserved space when a window reaches it. Independent of the island material.
     pub taskbar_background: bool,
+    pub taskbar_opacity: u8,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
@@ -474,6 +478,7 @@ impl Default for Bar {
             last_auto_hide: Hide::Covered,
             reserve_space: true,
             taskbar_background: false,
+            taskbar_opacity: 100,
             icon_size: 26.0,
             magnify: true,
             middle_click_closes: false,
@@ -666,6 +671,7 @@ impl Config {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
     }
     pub fn repair(&mut self) {
+        self.bar.taskbar_opacity = self.bar.taskbar_opacity.min(100);
         // A language this version does not have, from a newer one or a typo, follows the system.
         if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
@@ -824,9 +830,12 @@ mod tests {
     fn taskbar_background_is_opt_in_and_independent_of_reservation() {
         let mut c = Config::parse("[bar]\nreserve_space = true");
         assert!(!c.bar.taskbar_background);
+        assert_eq!(c.bar.taskbar_opacity, 100);
+        c.bar.taskbar_opacity = 42;
         c.bar.taskbar_background = true;
         let saved = Config::parse(&toml::to_string(&c).unwrap());
         assert!(saved.bar.taskbar_background && saved.bar.reserve_space);
+        assert_eq!(saved.bar.taskbar_opacity, 42);
         assert_eq!(saved.look, c.look);
     }
     #[test]

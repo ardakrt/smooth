@@ -48,7 +48,9 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
     /// Text in the space `like` would take, so that the island does not twitch with every digit.
     fn sized(&mut self, s: &str, like: &str, size: f32, weight: u16, col: Color) {
-        let w = self.sh.measure(s, size, weight, None).0.max(self.sh.measure(like, size, weight, None).0).ceil() + 1.0;
+        let sw = self.sh.measure(s, size, weight, None).0;
+        let lw = if s == like { sw } else { self.sh.measure(like, size, weight, None).0 };
+        let w = sw.max(lw).ceil() + 1.0;
         self.add(w, |ui, r| ui.text(s, r, size, weight, col));
     }
     fn icon(&mut self, glyph: char, size: f32, col: Color) {
@@ -82,6 +84,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
             Island::Ai if st.cfg.ai.detail == Detail::Rings || (st.cfg.ai.detail == Detail::Accounts && (!st.cfg.ai.names || !st.cfg.ai.numbers || st.cfg.ai.rings == Ring::Dual)) => {
                 Some(s.detail.clone())
             }
+            Island::Steam => Some(s.detail.clone()),
             Island::ShowDesktop => Some(s.label.clone()),
             _ => None,
         };
@@ -159,6 +162,20 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Steam => st.steam.as_ref().map_or(String::new(), |p| {
+            let mut v = vec![p.label.clone()];
+            if p.total > 0 {
+                v.push(format!("{} / {}", bytes(p.done), bytes(p.total)));
+            } else {
+                v.push(bytes(p.done));
+            }
+            if p.paused {
+                v.push(tr("Paused").into());
+            } else if p.speed > 0.0 {
+                v.push(mbps(p.speed));
+            }
+            v.join(" · ")
+        }),
         _ => String::new(),
     }
 }
@@ -229,6 +246,16 @@ pub fn limit(ai: &Ai, used: f32) -> String {
 }
 pub fn speed(v: f64) -> String {
     format!("{}{}", bytes(v as u64), tr("/s"))
+}
+pub fn mbps(bytes_per_sec: f64) -> String {
+    let bits = (bytes_per_sec.max(0.0)) * 8.0;
+    if bits >= 1_000_000.0 {
+        format!("{:.1} Mbps", bits / 1_000_000.0)
+    } else if bits >= 1_000.0 {
+        format!("{:.0} Kbps", bits / 1_000.0)
+    } else {
+        format!("{:.0} bps", bits)
+    }
 }
 
 fn gauge(f: &mut Flow, v: f32, glyph: char) {
@@ -313,9 +340,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
-        Island::Pill => return pill(f, st),
+        Island::Pill => return pill(f, st, ctx),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
+        Island::Steam if st.steam.is_none() => return,
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -551,6 +579,27 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(5.0);
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
+        Island::Steam => {
+            let Some(p) = &st.steam else { return };
+            f.icon(if p.paused { g::PAUSE } else { g::DOWNLOAD }, 14.0, c.dim);
+            f.gap(8.0);
+            let w = f.sh.measure(&p.name, 12.5, 400, None).0.ceil().min(130.0) + 1.0;
+            f.add(w, |ui, r| ui.text(&p.name, r, 12.5, 400, c.dim));
+            if p.total > 0 {
+                f.gap(9.0);
+                f.add(64.0, |ui, r| {
+                    let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
+                    ui.p.fill(b, 2.5, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(5.0), b.h), 2.5, if p.paused { c.faint } else { c.accent });
+                });
+                f.gap(9.0);
+                f.sized(&percent(p.part()), "88%", 13.0, 600, c.text);
+            } else {
+                f.gap(9.0);
+                let label = if p.speed > 0.0 { mbps(p.speed) } else { bytes(p.done) };
+                f.sized(&label, "888.8 Mbps", 12.5, 600, c.text);
+            }
+        }
         Island::Custom => {
             f.icon(g::BOLT, 14.0, c.dim);
             f.gap(8.0);
@@ -728,10 +777,10 @@ fn volume_layout(target: f32, icon_w: f32, text_w: f32) -> VolumeLayout {
     VolumeLayout { pad, gap, track: 0.0 }
 }
 
-fn pill(f: &mut Flow, st: &State) {
-    pill_body(f, st, st.pill());
+fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
+    pill_body(f, st, st.pill(), ctx);
 }
-fn pill_body(f: &mut Flow, st: &State, which: Pill) {
+fn pill_body(f: &mut Flow, st: &State, which: Pill, ctx: Ctx) {
     let c = f.c;
     match which {
         Pill::Idle => {
@@ -780,25 +829,89 @@ fn pill_body(f: &mut Flow, st: &State, which: Pill) {
                 }
             });
             f.gap(10.0);
-            let second = st.lyric().unwrap_or(&t.artist);
-            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(second, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            // Reserve room for all five controls even when tracks or playback sources change.
+            let shown = (ctx.w * 0.10).round().clamp(130.0, 190.0);
+            let here = st.pill_screen == Some(ctx.monitor);
+            let hovered = here && st.pill_hover;
+            let alpha = if here { st.pill_btn_alpha.clamp(0.0, 1.0) } else { 0.0 };
+            let content_x = 8.0 + 30.0 + 10.0;
+            let cover_right = 8.0 + 30.0;
+            let avail = shown + 14.0 + 26.0 + 16.0;
+            let pill_right = content_x + avail;
+            let clip_r = rect(cover_right + 2.0, 2.0, pill_right - cover_right - 6.0, f.h - 4.0);
+            let travel = f.h;
+            let text_off = -alpha * travel;
             f.add(shown, |ui, r| {
-                let full = ui.p.measure(&t.title, 13.0, 600);
-                let second = st.lyric().unwrap_or(&t.artist);
-                let (title, artist) = if second.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
-                let style = Ui::style(13.0, 600, c.text, Align::Left);
-                if full > r.w && st.cfg.look.marquee && st.look.animations {
-                    ui.out.marquee = Some((title, t.title.clone(), style));
-                } else {
-                    ui.p.text(&t.title, title, style);
-                }
-                if let Some(a) = artist {
-                    ui.text(second, a, 11.5, 400, if st.lyric().is_some() { c.accent } else { c.dim });
+                if alpha < 0.99 {
+                    let full = ui.p.measure(&t.title, 13.0, 600);
+                    let second = st.lyric().unwrap_or(&t.artist);
+                    let (title, artist) = if second.is_empty() { (r.offset(0.0, text_off), None) } else { (rect(r.x, 6.0 + text_off, r.w, 18.0), Some(rect(r.x, 23.0 + text_off, r.w, 16.0))) };
+                    let style = Ui::style(13.0, 600, c.text, Align::Left);
+                    if full > r.w && st.cfg.look.marquee && st.look.animations && alpha < 0.05 {
+                        ui.out.marquee = Some((title, t.title.clone(), style));
+                    } else {
+                        ui.p.clip(clip_r);
+                        ui.p.text(&t.title, title, style);
+                        ui.p.unclip();
+                    }
+                    if let Some(a) = artist {
+                        ui.p.clip(clip_r);
+                        let sub = if st.lyric().is_some() { c.accent } else { c.dim };
+                        ui.text(second, a, 11.5, 400, sub);
+                        ui.p.unclip();
+                    }
                 }
             });
             f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+            f.add(26.0, |ui, r| {
+                let wave_a = (1.0 - alpha * 1.6).clamp(0.0, 1.0);
+                if wave_a > 0.01 {
+                    ui.out.wave = Some((r.center(26.0, 20.0), music_color(st).alpha(wave_a)));
+                }
+                if alpha > 0.01 || hovered {
+                    use smooth_platform::media::{Cmd, Repeat};
+                    let tint = music_color(st);
+                    let (gl, l) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+                    let mut items: Vec<(char, &str, Cmd, Color, bool)> = Vec::with_capacity(5);
+                    if t.can_shuffle {
+                        items.push((g::SHUFFLE, tr("Shuffle"), Cmd::Shuffle, if t.shuffle { tint } else { c.dim }, false));
+                    }
+                    items.push((g::PREV, tr("Previous"), Cmd::Prev, c.text, false));
+                    items.push((gl, l, Cmd::Toggle, c.text, true));
+                    items.push((g::NEXT, tr("Next"), Cmd::Next, c.text, false));
+                    if t.can_repeat {
+                        let rg = if t.repeat == Repeat::One { g::REPEAT_ONE } else { g::REPEAT };
+                        let rl = if t.repeat == Repeat::One { tr("Repeat one") } else { tr("Repeat") };
+                        let rc = if t.repeat != Repeat::Off { tint } else { c.dim };
+                        items.push((rg, rl, Cmd::Repeat, rc, false));
+                    }
+                    // Edge-to-edge buttons slide up from below inside the pill clip so shifting
+                    // between them glides the hover highlight without flickering.
+                    let btn_w = 34.0;
+                    let btn_h = 32.0;
+                    let ctrl_w = btn_w * items.len() as f32;
+                    let x0 = (cover_right + (pill_right - cover_right - ctrl_w) / 2.0).round();
+                    let y_rest = (r.h - btn_h) / 2.0;
+                    let btn_off = (1.0 - alpha) * travel;
+                    let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
+                    ui.p.clip(clip_r);
+                    for (idx, (glyph, label, cmd, col, is_play)) in items.into_iter().enumerate() {
+                        let bx = x0 + idx as f32 * btn_w;
+                        let br = rect(bx, y_rest + btn_off, btn_w, btn_h);
+                        if is_play {
+                            ui.p.circle(br.cx(), br.cy(), 15.0, col);
+                            ui.p.icon(glyph, br, 13.5, ink);
+                        } else {
+                            let size = if matches!(cmd, Cmd::Shuffle | Cmd::Repeat) { 13.5 } else { 14.0 };
+                            ui.p.icon(glyph, br, size, col);
+                        }
+                        if hovered {
+                            ui.spot(rect(bx, y_rest, btn_w, btn_h), label, btn_h / 2.0, Act::Media(cmd));
+                        }
+                    }
+                    ui.p.unclip();
+                }
+            });
             f.gap(16.0);
         }
         Pill::Timer => {
@@ -892,7 +1005,7 @@ fn pill_body(f: &mut Flow, st: &State, which: Pill) {
             let previous = st.pill_base();
             // With greetings off there is no idle pill to match.
             if previous != Pill::Idle || st.cfg.bar.greeting || st.editing_bar.is_some() {
-                pill_body(&mut base, st, previous);
+                pill_body(&mut base, st, previous, ctx);
             }
             let target = if base.x > 0.0 { base.x.ceil() } else { 242.0 };
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };

@@ -424,7 +424,11 @@ impl Overlay {
         }
     }
     pub(crate) fn strip_color(st: &State) -> Color {
-        st.pal.solid.mix(if st.pal.dark { Color::BLACK } else { Color::WHITE }, 0.65)
+        st.pal.solid.mix(if st.pal.dark { Color::BLACK } else { Color::WHITE }, 0.65).alpha(st.cfg.bar.taskbar_opacity as f32 / 100.0)
+    }
+
+    pub fn update_strip_color(&self, st: &State) {
+        let _ = self.strip_fill.color(&self.gfx, Self::strip_color(st));
     }
 
     /// Leave the wallpaper alone on a bare desktop, and in all auto-hide modes.
