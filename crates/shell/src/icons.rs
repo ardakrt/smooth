@@ -30,6 +30,16 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
     }
+    if let Some(owner) = key.strip_prefix("tray-owner:") {
+        let (handle, exe) = owner.split_once(':')?;
+        let handle = handle.parse::<isize>().ok()?;
+        // Only ask for the current owner's own artwork, even if Windows reused a handle.
+        let pid = wins::pid(smooth_platform::util::hwnd(handle));
+        if pid == 0 || (!exe.is_empty() && smooth_platform::util::process_path(pid).as_deref() != Some(exe)) {
+            return None;
+        }
+        return wins::icon(handle).filter(image::tray_ink).or_else(|| (!exe.is_empty()).then(|| apps::icon(exe, 32)).flatten().filter(image::tray_ink));
+    }
     if key.starts_with("tray:") || key.is_empty() {
         return None;
     }

@@ -144,7 +144,7 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
-    pub(crate) capture_region: Option<crate::jobs::GlassRegion>,
+    pub(crate) capture_regions: [Option<crate::jobs::GlassRegion>; 2],
     wall: Option<Layer>,
     lens: Lens,
     thumbs: Thumbs,
@@ -220,7 +220,7 @@ impl Overlay {
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::glass_options(st), None)?,
-            capture_region: None,
+            capture_regions: [None; 2],
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -297,6 +297,7 @@ impl Overlay {
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>, raw_wall: Option<&Rc<Bitmap>>) -> Result<()> {
+        self.wall = None;
         let backdrop = match wall {
             _ if solid => Backdrop::Solid,
             Some(b) => {
@@ -324,50 +325,64 @@ impl Overlay {
         Ok(())
     }
 
-    /// The resting bar needs only the edge plus room for blur and magnification.
-    /// Keep the full frame during the closing animation, too.
-    pub(crate) fn glass_region(&self, edge: Edge) -> Option<crate::jobs::GlassRegion> {
+    /// Keep the strip alive independently. Capture a floating panel and nearby
+    /// menus in their own rectangle, without the whole desktop between the two.
+    pub(crate) fn glass_regions(&self, edge: Edge) -> [Option<crate::jobs::GlassRegion>; 2] {
         if self.side == Side::Gone {
-            return None;
+            return [None; 2];
         }
         let m = &self.m;
-        let expanded = self.pop.is_some()
-            || self.sheet.is_some()
-            || self.menu.is_some()
-            || self.cargo.is_some()
-            || self.bar.iter().any(|(_, s)| !matches!(s.what, What::Island(_)))
-            || self.leaving.iter().any(|(s, _)| !matches!(s.what, What::Island(_) | What::Tip(_)));
-        let mut h = (128.0 * self.scale).ceil() as i32;
-        let now = Instant::now();
-        if expanded || self.bar.iter().any(|(_, s)| !s.glass.settled(now) && s.glass.shape(now).rect.h > h as f32) {
-            h = m.h;
-        }
-        if let Some(tip) = &self.tip {
-            let extent = if edge == Edge::Top { tip.rect.bottom() } else { self.ctx.h - tip.rect.y };
-            if (extent + 12.0) * self.scale > h as f32 {
-                h = m.h;
-            }
-        }
-        h = h.min(m.h);
+        let h = ((128.0 * self.scale).ceil() as i32).min(m.h);
         let y = if edge == Edge::Top { m.y } else { m.y + m.h - h };
-        Some((m.id, m.x, y, m.w, h))
+        let bar = Some(((m.id, false), m.x, y, m.w, h));
+        let surfaces = self
+            .bar
+            .iter()
+            .filter(|(i, s)| self.side.shows(*i) && !matches!(s.what, What::Island(_)))
+            .map(|(_, s)| s)
+            .chain([&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten());
+        let mut bounds: Option<Rect> = None;
+        for s in surfaces {
+            // Use target rectangles so a spring doesn't resize textures each tick.
+            let r = px(s.rect, self.scale);
+            bounds = Some(match bounds {
+                None => r,
+                Some(b) => {
+                    let (x, y) = (b.x.min(r.x), b.y.min(r.y));
+                    rect(x, y, b.right().max(r.right()) - x, b.bottom().max(r.bottom()) - y)
+                }
+            });
+        }
+        let panel = bounds.map(|r| {
+            let (x, y, w, h) = panel_crop(r, self.scale, m.w, m.h);
+            ((m.id, true), m.x + x, m.y + y, w, h)
+        });
+        [bar, panel]
     }
 
-    /// Updates only the live Liquid Glass lens texture without repainting UI content or scroll state.
-    pub fn update_glass(&mut self, raw: &Rc<Bitmap>) {
+    pub(crate) fn forget_capture(&mut self) {
+        self.style.raw_wall = None;
+    }
+
+    /// A growing island switches to the panel texture. Reattach it to the
+    /// strip on closing even when the desktop is pixel-identical.
+    pub fn update_glass(&mut self, raw: &Rc<Bitmap>, panel: bool) {
         if self.style.liquid.is_none() || self.side == Side::Gone {
             return;
         }
-        // Newly opened panels and expanding islands must start on the latest frame.
-        self.style.raw_wall = Some(raw.clone());
+        if !panel {
+            self.style.raw_wall = Some(raw.clone());
+        }
         for (i, s) in &self.bar {
-            if self.side.shows(*i) && s.glass.visible() {
+            if matches!(s.what, What::Island(_)) != panel && self.side.shows(*i) && s.glass.visible() {
                 let _ = s.glass.update_raw_wall(raw.clone());
             }
         }
-        for s in [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten() {
-            if s.glass.visible() {
-                let _ = s.glass.update_raw_wall(raw.clone());
+        if panel {
+            for s in [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten() {
+                if s.glass.visible() {
+                    let _ = s.glass.update_raw_wall(raw.clone());
+                }
             }
         }
     }
@@ -955,6 +970,15 @@ impl Overlay {
             self.unseen |= !was.shows(Island::Pill) && self.alone != alone;
             self.alone = alone;
         }
+        // A previously hidden lens only keeps a weak reference. Reattach the
+        // current crop on reveal even if the next frame is pixel-identical.
+        if let Some(raw) = self.style.raw_wall.as_ref() {
+            for (i, s) in &self.bar {
+                if side.shows(*i) && !was.shows(*i) {
+                    let _ = s.glass.update_raw_wall(raw.clone());
+                }
+            }
+        }
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
         if side == Side::Gone {
             // Gone from the screen altogether, so the system can hand it to the video or the game.
@@ -1140,9 +1164,33 @@ impl Overlay {
     }
 }
 
+fn panel_crop(r: Rect, scale: f32, width: i32, height: i32) -> (i32, i32, i32, i32) {
+    let axis = |pos: f32, len: f32, limit: i32| {
+        let margin = (32.0 * scale).ceil();
+        let size = (((len + 2.0 * margin) / 64.0).ceil() as i32 * 64).clamp(1, limit.max(1));
+        let origin = ((pos + (len - size as f32) * 0.5).round() as i32).clamp(0, (limit - size).max(0));
+        (origin, size)
+    };
+    let (x, w) = axis(r.x, r.w, width);
+    let (y, h) = axis(r.y, r.h, height);
+    (x, y, w, h)
+}
+
 impl Drop for Overlay {
     fn drop(&mut self) {
+        for (key, ..) in self.capture_regions.into_iter().flatten() {
+            smooth_compose::liquid_gpu::LiquidGpu::forget(key);
+        }
         self.thumbs.clear();
+        // Disconnect composition while both the target and its HWND are still valid.
+        let _ = self._target.SetRoot(None);
+        self.bar.clear();
+        self.leaving.clear();
+        self.pop = None;
+        self.sheet = None;
+        self.menu = None;
+        self.tip = None;
+        self.cargo = None;
         self.strip = None;
         crate::uia::forget(self.input);
         crate::drop::refuse(self.input);
@@ -1177,6 +1225,13 @@ fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn glass_crops_cover_the_panel_with_a_bounded_margin() {
+        use smooth_core::rect;
+        assert_eq!(super::panel_crop(rect(840.0, 410.0, 880.0, 620.0), 1.0, 2560, 1440), (800, 368, 960, 704));
+        assert_eq!(super::panel_crop(rect(1536.0, 823.0, 384.0, 257.0), 1.0, 1920, 1080), (1472, 696, 448, 384));
+        assert_eq!(super::panel_crop(rect(0.0, 0.0, 800.0, 600.0), 1.5, 800, 600), (0, 0, 800, 600));
+    }
     #[test]
     fn refreshes_do_not_starve_pending_window_previews() {
         let t0 = Instant::now();

@@ -573,9 +573,11 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
 }
 
 static GLASS_PENDING: AtomicBool = AtomicBool::new(false);
-static GLASS_RUNNING: AtomicBool = AtomicBool::new(false);
-/// Monitor handle and physical desktop x, y, width, height.
-pub type GlassRegion = (isize, i32, i32, i32, i32);
+// Only the UI thread creates and joins this worker. Never unload the magnifier
+// or destroy its windows from another thread.
+static GLASS_WORKER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+/// (Monitor, is panel), physical desktop x, y, width and height.
+pub type GlassRegion = ((isize, bool), i32, i32, i32, i32);
 type GlassTarget = (bool, bool, Vec<GlassRegion>, Vec<isize>, u32);
 static GLASS_TARGET: Mutex<GlassTarget> = Mutex::new((false, false, Vec::new(), Vec::new(), 60));
 static GLASS_POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
@@ -591,7 +593,9 @@ pub fn recycle_glass_buf(buf: Vec<u8>) {
         return;
     }
     let mut pool = GLASS_POOL.lock().unwrap();
-    if pool.len() < target.2.len() {
+    // A busy monitor must not fill the other screen's pool slots.
+    let slots = target.2.iter().filter(|r| frame_len(**r) == buf.len()).count();
+    if pool.iter().filter(|other| other.len() == buf.len()).count() < slots {
         pool.push(buf);
     }
 }
@@ -625,90 +629,132 @@ pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec
     {
         let mut target = GLASS_TARGET.lock().unwrap();
         if !run || target.2 != screens {
-            trim_glass_pool();
+            // Keep the steady strip buffers while an unrelated menu comes and goes.
+            let mut counts = std::collections::HashMap::new();
+            if run {
+                for &r in &screens {
+                    *counts.entry(frame_len(r)).or_insert(0usize) += 1;
+                }
+            }
+            GLASS_POOL.lock().unwrap().retain(|b| {
+                counts.get_mut(&b.len()).is_some_and(|n| {
+                    if *n == 0 {
+                        return false;
+                    }
+                    *n -= 1;
+                    true
+                })
+            });
         }
         *target = (run, live_apps, screens, exclude, hz.clamp(1, 60));
     }
-    if !run || GLASS_RUNNING.swap(true, SeqCst) {
+    let mut worker = GLASS_WORKER.lock().unwrap();
+    if !run || worker.as_ref().is_some_and(|w| !w.is_finished()) {
         return;
     }
     let link = link.clone();
-    thread("glass-loop", move || {
-        #[link(name = "winmm")]
-        extern "system" {
-            fn timeBeginPeriod(uperiod: u32) -> u32;
-            fn timeEndPeriod(uperiod: u32) -> u32;
-        }
-        unsafe {
-            timeBeginPeriod(1);
-        }
-        let mut caps: std::collections::HashMap<isize, os::wallpaper::MagCapture> = std::collections::HashMap::new();
-        let mut fallback_at = std::collections::HashMap::new();
-        loop {
-            let start = Instant::now();
-            let (keep, live_apps, screens, exclude, hz) = {
-                let t = GLASS_TARGET.lock().unwrap();
-                (t.0, t.1, t.2.clone(), t.3.clone(), t.4)
-            };
-            if !keep || screens.is_empty() {
-                break;
+    *worker = std::thread::Builder::new()
+        .name("glass-loop".into())
+        .spawn(move || {
+            use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+            let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+            #[link(name = "winmm")]
+            extern "system" {
+                fn timeBeginPeriod(uperiod: u32) -> u32;
+                fn timeEndPeriod(uperiod: u32) -> u32;
             }
-            caps.retain(|id, _| live_apps && screens.iter().any(|s| s.0 == *id));
-            fallback_at.retain(|region, _| screens.contains(region));
-            let budget = Duration::from_secs_f64(1.0 / hz.clamp(1, 60) as f64);
-            if !GLASS_PENDING.load(SeqCst) {
-                let frames = screens
-                    .into_iter()
-                    .filter_map(|region @ (id, x, y, w, h)| {
-                        let captured = if live_apps {
-                            let need = caps.get(&id).is_none_or(|c| c.dims() != (w, h));
-                            if need {
-                                caps.remove(&id);
-                                if let Some(c) = os::wallpaper::MagCapture::new(w, h, &exclude) {
-                                    caps.insert(id, c);
+            unsafe {
+                timeBeginPeriod(1);
+            }
+            let mut caps: std::collections::HashMap<(isize, bool), os::wallpaper::MagCapture> = std::collections::HashMap::new();
+            let mut fallback_at = std::collections::HashMap::new();
+            loop {
+                let start = Instant::now();
+                let (keep, live_apps, screens, exclude, hz) = {
+                    let t = GLASS_TARGET.lock().unwrap();
+                    (t.0, t.1, t.2.clone(), t.3.clone(), t.4)
+                };
+                if !keep || screens.is_empty() {
+                    break;
+                }
+                caps.retain(|id, _| live_apps && screens.iter().any(|s| s.0 == *id));
+                fallback_at.retain(|region, _| screens.contains(region));
+                let budget = Duration::from_secs_f64(1.0 / hz.clamp(1, 60) as f64);
+                if !GLASS_PENDING.load(SeqCst) {
+                    let frames = screens
+                        .into_iter()
+                        .filter_map(|region @ (id, x, y, w, h)| {
+                            let captured = if live_apps {
+                                let need = caps.get(&id).is_none_or(|c| c.dims() != (w, h));
+                                if need {
+                                    caps.remove(&id);
+                                    if let Some(c) = os::wallpaper::MagCapture::new(w, h, &exclude) {
+                                        caps.insert(id, c);
+                                    }
+                                } else if let Some(c) = caps.get_mut(&id) {
+                                    c.set_excluded(&exclude);
                                 }
-                            } else if let Some(c) = caps.get_mut(&id) {
-                                c.set_excluded(&exclude);
-                            }
-                            let mut bgra = take_glass_buf(region);
-                            if caps.get(&id).is_some_and(|c| c.capture_into(x, y, &mut bgra)) {
-                                Some(Pixels { w: w as u32, h: h as u32, bgra })
+                                let mut bgra = take_glass_buf(region);
+                                if caps.get(&id).is_some_and(|c| c.capture_into(x, y, &mut bgra)) {
+                                    Some(Pixels { w: w as u32, h: h as u32, bgra })
+                                } else {
+                                    recycle_glass_buf(bgra);
+                                    None
+                                }
                             } else {
-                                recycle_glass_buf(bgra);
                                 None
-                            }
-                        } else {
-                            None
-                        };
-                        let p = captured.or_else(|| {
-                            // PrintWindow reads the whole virtual desktop even for one strip.
-                            // Bound that cost when the live source is unavailable.
-                            if fallback_at.get(&region).is_some_and(|next| start < *next) {
-                                return None;
-                            }
-                            fallback_at.insert(region, start + Duration::from_millis(if live_apps { 500 } else { 125 }));
-                            os::wallpaper::capture_desktop(x, y, w, h)
-                        })?;
-                        Some((region, p))
-                    })
-                    .collect::<Vec<_>>();
-                if !frames.is_empty() {
-                    GLASS_PENDING.store(true, SeqCst);
-                    link.send(Msg::GlassFrame(frames));
+                            };
+                            let p = captured.or_else(|| {
+                                // PrintWindow reads the whole virtual desktop even for one strip.
+                                // Bound that cost when the live source is unavailable.
+                                if fallback_at.get(&region).is_some_and(|next| start < *next) {
+                                    return None;
+                                }
+                                fallback_at.insert(region, start + Duration::from_millis(if live_apps { 500 } else { 125 }));
+                                os::wallpaper::capture_desktop(x, y, w, h)
+                            })?;
+                            Some((region, p))
+                        })
+                        .collect::<Vec<_>>();
+                    if !frames.is_empty() {
+                        GLASS_PENDING.store(true, SeqCst);
+                        link.send(Msg::GlassFrame(frames));
+                    }
+                }
+                let elapsed = start.elapsed();
+                if elapsed < budget {
+                    std::thread::sleep(budget - elapsed);
                 }
             }
-            let elapsed = start.elapsed();
-            if elapsed < budget {
-                std::thread::sleep(budget - elapsed);
+            drop(caps);
+            trim_glass_pool();
+            unsafe {
+                timeEndPeriod(1);
             }
+            if initialized {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        })
+        .ok();
+}
+
+pub fn stop_glass() {
+    GLASS_TARGET.lock().unwrap().0 = false;
+    let worker = GLASS_WORKER.lock().unwrap().take();
+    if let Some(worker) = worker {
+        // PrintWindow can block in Explorer. Never stall shell restoration indefinitely.
+        let start = Instant::now();
+        while !worker.is_finished() && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
         }
-        drop(caps);
-        trim_glass_pool();
-        unsafe {
-            timeEndPeriod(1);
+        if worker.is_finished() {
+            let _ = worker.join();
         }
-        GLASS_RUNNING.store(false, SeqCst);
-    });
+    }
+    trim_glass_pool();
+    glass_frame_done();
 }
 
 /// Let the user choose a picture for an app.

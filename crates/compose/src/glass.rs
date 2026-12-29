@@ -474,7 +474,8 @@ pub struct Shape {
 #[derive(Clone)]
 struct LiquidCache {
     params: Liquid,
-    wall: Option<Rc<Bitmap>>,
+    // A hidden or fading lens must not pin an old full-size monitor capture.
+    wall: std::rc::Weak<Bitmap>,
     overlay: (f32, f32),
     scale: f32,
     dark: bool,
@@ -629,7 +630,7 @@ impl Glass {
         if shape.rect.w < 4.0 || shape.rect.h < 4.0 {
             return Ok(());
         }
-        let Some(wall) = cache.wall.as_ref().filter(|_| cache.params.intensity > 0.0) else {
+        let Some(wall) = cache.wall.upgrade().filter(|_| cache.params.intensity > 0.0) else {
             self.lens.visual.SetIsVisible(false)?;
             if let Some(gl) = self.gpu_lens.borrow().as_ref() {
                 gl.visual.SetIsVisible(false)?;
@@ -645,11 +646,12 @@ impl Glass {
         // stays in monitor coordinates, including on displays above the primary.
         let mut shape = shape;
         let mut overlay = cache.overlay;
-        if let Some((_, top)) = wall.capture {
+        if let Some((_, (left, top))) = wall.capture {
+            shape.rect.x -= left as f32;
             shape.rect.y -= top as f32;
             overlay = (wall.w as f32, wall.h as f32);
-            if shape.rect.y < -1.0 || shape.rect.bottom() > overlay.1 + 1.0 {
-                // A panel may open before its first full-height frame arrives.
+            if shape.rect.x < -1.0 || shape.rect.right() > overlay.0 + 1.0 || shape.rect.y < -1.0 || shape.rect.bottom() > overlay.1 + 1.0 {
+                // The first frame for a new panel may still be in flight.
                 self.lens.visual.SetIsVisible(false)?;
                 if let Some(gl) = self.gpu_lens.borrow().as_ref() {
                     gl.visual.SetIsVisible(false)?;
@@ -673,7 +675,7 @@ impl Glass {
                 }
             }
             if let Some(gl) = gl_slot.as_mut() {
-                if gl.render(wall, overlay, shape, &optics, cache.scale, cache.dark).is_ok() {
+                if gl.render(&wall, overlay, shape, &optics, cache.scale, cache.dark).is_ok() {
                     let _ = gl.visual.SetIsVisible(true);
                     let _ = self.lens.visual.SetIsVisible(false);
                     rendered_gpu = true;
@@ -684,7 +686,7 @@ impl Glass {
             if let Some(gl) = self.gpu_lens.borrow().as_ref() {
                 let _ = gl.visual.SetIsVisible(false);
             }
-            let (pw, ph, px) = render_liquid_preview(wall, overlay, shape, &optics, cache.scale, cache.dark);
+            let (pw, ph, px) = render_liquid_preview(&wall, overlay, shape, &optics, cache.scale, cache.dark);
             self.lens.paint(pw as f32, ph as f32, 1.0, |p| p.raw(pw, ph, &px))?;
             self.lens.stretch()?;
             self.lens.visual.SetIsVisible(true)?;
@@ -707,7 +709,10 @@ impl Glass {
     pub fn update_raw_wall(&self, wall: Rc<Bitmap>) -> Result<()> {
         let mut slot = self.liquid_cache.borrow_mut();
         let Some(cache) = slot.as_mut() else { return Ok(()) };
-        cache.wall = Some(wall);
+        if cache.last_key.is_some() && cache.wall.ptr_eq(&Rc::downgrade(&wall)) {
+            return Ok(());
+        }
+        cache.wall = Rc::downgrade(&wall);
         cache.last_key = None;
         drop(slot);
         if self.visible() {
@@ -856,7 +861,14 @@ impl Glass {
                 self.release_lens();
             } else {
                 let ov = self.rim.Size()?;
-                self.liquid_cache.replace(Some(LiquidCache { params: Liquid { thin_bar, ..liq }, wall: s.raw_wall.clone(), overlay: (ov.X, ov.Y), scale: s.scale, dark: s.dark, last_key: None }));
+                self.liquid_cache.replace(Some(LiquidCache {
+                    params: Liquid { thin_bar, ..liq },
+                    wall: s.raw_wall.as_ref().map(Rc::downgrade).unwrap_or_default(),
+                    overlay: (ov.X, ov.Y),
+                    scale: s.scale,
+                    dark: s.dark,
+                    last_key: None,
+                }));
                 let cur = self.shape(Instant::now());
                 let _ = self.bake_liquid(cur, true);
             }

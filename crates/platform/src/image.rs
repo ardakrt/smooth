@@ -187,6 +187,29 @@ fn premultiply(p: &mut Pixels) {
         }
     }
 }
+/// A mask-only HICON holds the AND plane above the XOR plane. Preserve the
+/// inverted pixels as white ink so the tray contrast pass can adapt them.
+fn mask_icon(mask: Pixels) -> Option<Pixels> {
+    if mask.h < 2 || !mask.h.is_multiple_of(2) {
+        return None;
+    }
+    let (and, xor) = mask.bgra.split_at(mask.bgra.len() / 2);
+    let mut bgra = Vec::with_capacity(and.len());
+    for (a, x) in and.as_chunks::<4>().0.iter().zip(xor.as_chunks::<4>().0) {
+        let ink = x[0];
+        let alpha = if a[0] != 0 && ink == 0 { 0 } else { 255 };
+        bgra.extend_from_slice(&[ink, ink, ink, alpha]);
+    }
+    Some(Pixels { w: mask.w, h: mask.h / 2, bgra })
+}
+
+/// Ignore blank notification frames, including nearly invisible placeholders.
+pub fn tray_ink(p: &Pixels) -> bool {
+    let pixels = p.bgra.as_chunks::<4>().0.iter();
+    let n = pixels.len();
+    n > 0 && pixels.filter(|q| q[3] >= 32).take(n.div_ceil(128)).count() >= n.div_ceil(128)
+}
+
 pub fn from_hicon(icon: HICON) -> Option<Pixels> {
     unsafe {
         let mut i = ICONINFO::default();
@@ -195,6 +218,9 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
         let mask = from_hbitmap(i.hbmMask);
         let _ = DeleteObject(i.hbmColor.into());
         let _ = DeleteObject(i.hbmMask.into());
+        if i.hbmColor.is_invalid() {
+            return mask_icon(mask?);
+        }
         let mut p = color?;
         if p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0) {
             // An old icon without alpha: the mask says what is transparent.

@@ -12,6 +12,9 @@ those who use Smooth: what they will notice, in plain words.
 
 ### Düzeltmeler
 
+- Liquid Glass açıkken yakalanan alan panel boyutuna göre daralır. Kapanan paneller eski ekran görüntülerini bellekte tutmaz.
+- Smooth kapanırken ekran yakalama ve grafik kaynaklarını sırayla bırakır.
+- Arka planı ve indirme takibini ayarlamak için kullanılan metinler tüm desteklenen dillere çevrildi.
 - Bir monitörde oyun açıkken diğer monitördeki çubuğa yapılan tıklamaların arkadaki pencereye geçmesi önlendi.
 - Şarkı değişimlerinde çubuğun genişliği sabit tutuluyor. Bildirim alanı simgelerinin konumu fareyle üzerine gelince güncelleniyor.
 - Boştayken gereksiz çizim ve sistem ölçümleri azaltıldı. Mikrofon ve kamera bildirimleri ayrı işleniyor.
@@ -23,6 +26,7 @@ those who use Smooth: what they will notice, in plain words.
 
 ### Bildirim alanı simgeleri
 
+- Boş simge geldiğinde son geçerli simge korunur. İlk simge boşsa önce pencereden, sonra uygulamadan simge alınır. Açıklaması olmayan simgelerde uygulama adı gösterilir.
 - Smooth, açılışta kaybolan simgeleri ilgili uygulamalardan yeniden istiyor. Sonradan gelen simge güncellemeleri de işleniyor.
 - Koyu temada siyah, açık temada beyaz kalan tek renkli simgelerin kontrastı otomatik ayarlanıyor. Renkli simgeler ve bildirim rozetleri kendi renklerini koruyor.
 
@@ -33,12 +37,16 @@ those who use Smooth: what they will notice, in plain words.
 
 ### Fixes
 
+- Liquid Glass now sizes the capture area to the panel and releases old frames when panels close.
+- Stop screen capture and release graphics resources in order on exit.
+- Complete translations for taskbar background and download controls in all supported languages.
 - Keep the second screen clickable while gaming and keep the bar stable between tracks. Tray icons report their position on hover for apps that use the mouse wheel.
 - Reduce idle drawing and system sampling, and handle microphone and camera changes separately.
 - Limit memory used by large clipboard images and avoid duplicate restarts after a crash.
 
 ### Tray icons
 
+- Keep the last visible icon if an app sends an empty frame. Try the window or app icon when the first frame is blank and the app name when no tooltip is supplied.
 - Smooth retries missing tray icons at startup and can recover icons from later updates.
 - Monochrome icons adapt to light and dark themes while preserving coloured badges.
 

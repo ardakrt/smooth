@@ -16,11 +16,37 @@ fn tray(st: &State) -> impl Iterator<Item = usize> + '_ {
 }
 
 fn tray_label(st: &State, i: usize) -> String {
-    let tip = &st.tray[i].tip;
-    if tip.is_empty() {
-        tr("App in the background").to_string()
+    let t = &st.tray[i];
+    if !t.tip.trim().is_empty() {
+        return t.tip.trim().replace(['\r', '\n'], " ");
+    }
+    if !t.owner_exe.is_empty() {
+        if let Some(a) = st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&t.owner_exe) && !a.name.trim().is_empty()) {
+            return a.name.clone();
+        }
+        let name = st.app_name(&t.owner_exe);
+        if !name.trim().is_empty() {
+            return name;
+        }
+    }
+    tr("App in the background").to_string()
+}
+
+/// The native image can arrive late or be a completely transparent placeholder.
+/// Keep the click target tied to the original icon, not to its fallback artwork.
+fn tray_picture(ui: &Ui, i: usize, area: Rect) {
+    let t = &ui.st.tray[i];
+    if t.image.is_some() {
+        ui.picture(&IconRef::File(format!("tray:{i}")), area);
+        return;
+    }
+    let key = t.fallback_key();
+    if let Some(icon) = ui.st.icon(&key) {
+        ui.p.image_fit(&icon, area, 1.0);
+    } else if !t.owner_exe.is_empty() || !t.tip.trim().is_empty() {
+        letter(ui.p, &ui.c, &tray_label(ui.st, i), area);
     } else {
-        tip.replace(['\r', '\n'], " ")
+        ui.p.icon(g::WINDOW, area, 14.0, ui.c.text);
     }
 }
 
@@ -33,7 +59,7 @@ pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
     let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
-    ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
+    tray_picture(ui, i, q.center(16.0, 16.0));
 }
 fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)
@@ -385,7 +411,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 ui.p.fill(r, 13.0, c.card);
                 ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key));
                 let mut row = r.inset(12.0, 0.0);
-                ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
+                tray_picture(ui, i, row.cut_left(22.0).center(16.0, 16.0));
                 row.cut_left(10.0);
                 row.cut_right(54.0);
                 ui.text(&label, row, 13.0, 500, c.text);

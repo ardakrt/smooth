@@ -188,8 +188,8 @@ impl Shared {
 pub struct Bitmap {
     pub w: u32,
     pub h: u32,
-    /// Monitor and monitor-local top row for a native-resolution glass capture.
-    pub(crate) capture: Option<(isize, i32)>,
+    /// Monitor, panel vs. strip and local pixel origin for native glass sampling.
+    pub(crate) capture: Option<((isize, bool), (i32, i32))>,
     /// Premultiplied BGRA.
     pub bgra: Vec<u8>,
     gpu: RefCell<Option<(u64, ID2D1Bitmap1)>>,
@@ -201,14 +201,14 @@ impl Bitmap {
         Rc::new(Bitmap { w, h, capture: None, bgra, gpu: RefCell::new(None) })
     }
 
-    pub fn captured(monitor: isize, top: i32, w: u32, h: u32, bgra: Vec<u8>) -> Rc<Bitmap> {
+    pub fn captured(key: (isize, bool), origin: (i32, i32), w: u32, h: u32, bgra: Vec<u8>) -> Rc<Bitmap> {
         let mut frame = Self::new(w, h, bgra);
-        Rc::get_mut(&mut frame).unwrap().capture = Some((monitor, top));
+        Rc::get_mut(&mut frame).unwrap().capture = Some((key, origin));
         frame
     }
 
-    pub fn same_capture(&self, monitor: isize, top: i32, w: u32, h: u32, bgra: &[u8]) -> bool {
-        self.capture == Some((monitor, top)) && self.w == w && self.h == h && self.bgra == bgra
+    pub fn same_capture(&self, key: (isize, bool), origin: (i32, i32), w: u32, h: u32, bgra: &[u8]) -> bool {
+        self.capture == Some((key, origin)) && self.w == w && self.h == h && self.bgra == bgra
     }
 }
 

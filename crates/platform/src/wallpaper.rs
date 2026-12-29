@@ -252,6 +252,7 @@ impl Drop for MagCapture {
     fn drop(&mut self) {
         use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
         unsafe {
+            let _ = MagSetImageScalingCallback(self.mag, None);
             let _ = DestroyWindow(self.host);
             let c = MAG_INIT.get().saturating_sub(1);
             MAG_INIT.set(c);

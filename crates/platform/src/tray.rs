@@ -25,6 +25,8 @@ pub struct Icon {
     /// Window handles, list positions and tooltips can all change during a session.
     pub pin_key: String,
     pub tip: String,
+    pub owner_exe: String,
+    supplied_icon: bool,
     pub image: Option<std::sync::Arc<Pixels>>,
     pub hidden: bool,
     callback: u32,
@@ -32,8 +34,11 @@ pub struct Icon {
 }
 
 impl Icon {
+    pub fn fallback_key(&self) -> String {
+        format!("tray-owner:{}:{}", self.hwnd, self.owner_exe)
+    }
     pub fn available(&self) -> bool {
-        !self.hidden && !self.of_windows() && self.image.is_some()
+        !self.hidden && !self.of_windows() && (self.image.is_some() || (self.supplied_icon && self.hwnd != 0 && self.callback != 0))
     }
 
     /// Volume, network, battery and notifications, which Windows itself puts there.
@@ -205,6 +210,9 @@ fn apply(list: &mut Vec<Icon>, r: &Request, upsert_modify: bool, image: impl Fn(
             // A program that names its icon by GUID may leave its window out of later requests.
             // Keep the one we know, or the icon is taken for dead and removed.
             if r.hwnd != 0 {
+                if at.is_none() || r.hwnd != o.hwnd || (o.owner_exe.is_empty() && r.what == ADD) {
+                    o.owner_exe = crate::util::process_path(window_pid(r.hwnd)).unwrap_or_default();
+                }
                 (o.hwnd, o.uid) = (r.hwnd, r.uid);
             }
             if r.flags & NIF_MESSAGE.0 != 0 {
@@ -214,7 +222,9 @@ fn apply(list: &mut Vec<Icon>, r: &Request, upsert_modify: bool, image: impl Fn(
                 o.tip = r.tip.clone();
             }
             if r.flags & NIF_ICON.0 != 0 {
-                if let Some(p) = image(r.hicon) {
+                o.supplied_icon = true;
+                // Do not replace a working badge with a transparent animation frame.
+                if let Some(p) = image(r.hicon).filter(image::tray_ink) {
                     if o.image.as_deref() != Some(&p) {
                         o.image = Some(p.into());
                     }
@@ -224,7 +234,7 @@ fn apply(list: &mut Vec<Icon>, r: &Request, upsert_modify: bool, image: impl Fn(
                 o.hidden = r.state & NIS_HIDDEN.0 != 0;
             }
             let changed = before != *o || at.is_none();
-            let needs_refresh = r.what == MODIFY && at.is_none() && (o.callback == 0 || o.image.is_none()) && o.hwnd != 0;
+            let needs_refresh = o.hwnd != 0 && ((r.what == MODIFY && at.is_none() && (o.callback == 0 || o.image.is_none())) || (o.supplied_icon && o.image.is_none() && !o.hidden));
             Some((changed, needs_refresh))
         }
         _ => Some((false, false)),
@@ -788,6 +798,19 @@ mod tests {
         let px = || Some(Pixels { w: 1, h: 1, bgra: vec![255; 4] });
         assert_eq!(apply(&mut l2, &r_full, true, |_| px(), drop), Some((true, false)));
         assert_eq!((l2.len(), l2[0].callback, l2[0].image.is_some()), (1, 1234, true));
+    }
+    #[test]
+    fn blank_icons_fall_back_without_erasing_a_live_badge() {
+        let mut icons = Vec::new();
+        let mut r = parse(&wire(ADD, 9, NIF_ICON.0 | NIF_MESSAGE.0, "")).unwrap();
+        let pixels = |v| Some(Pixels { w: 16, h: 16, bgra: vec![v; 1024] });
+        assert_eq!(apply(&mut icons, &r, true, |_| pixels(0), drop), Some((true, true)));
+        assert!(icons[0].available() && icons[0].image.is_none());
+        r.what = MODIFY;
+        apply(&mut icons, &r, true, |_| pixels(255), drop);
+        let old = icons[0].image.clone().unwrap();
+        assert_eq!(apply(&mut icons, &r, true, |_| pixels(0), drop), Some((false, false)));
+        assert!(std::sync::Arc::ptr_eq(&old, icons[0].image.as_ref().unwrap()));
     }
     #[test]
     fn repeated_add_deduplicates_and_preserves_pin_key() {

@@ -176,7 +176,7 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
-    raw_walls: HashMap<isize, Rc<Bitmap>>,
+    raw_walls: HashMap<(isize, bool), Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -515,7 +515,7 @@ impl App {
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
         // Don't wait for the periodic refresh to request the first panel frame.
-        if self.glass_active() && self.screens.iter().any(|s| s.glass_region(self.st.cfg.bar.edge) != s.capture_region) {
+        if self.glass_active() && self.screens.iter().any(|s| s.glass_regions(self.st.cfg.bar.edge) != s.capture_regions) {
             self.after(Tick::Glass, 0);
         }
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
@@ -780,14 +780,22 @@ impl App {
                     let mut expanded = false;
                     let mut coords = Vec::new();
                     for s in &mut self.screens {
-                        s.capture_region = s.glass_region(self.st.cfg.bar.edge);
-                        if let Some(region) = s.capture_region {
-                            expanded |= region.4 == s.m.h;
-                            coords.push(region);
+                        let next = s.glass_regions(self.st.cfg.bar.edge);
+                        for (key, ..) in s.capture_regions.into_iter().flatten().filter(|r| !next.contains(&Some(*r))) {
+                            self.raw_walls.remove(&key);
+                            if !key.1 {
+                                s.forget_capture();
+                            }
+                            if !next.iter().flatten().any(|r| r.0 == key) {
+                                smooth_compose::liquid_gpu::LiquidGpu::forget(key);
+                            }
                         }
+                        expanded |= next[1].is_some();
+                        s.capture_regions = next;
+                        coords.extend(next.into_iter().flatten());
                     }
                     // Only the optical background runs at this cadence. UI motion is independent.
-                    let hz = if expanded { 30 } else { 15 };
+                    let hz = if expanded { 20 } else { 15 };
                     let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
                     jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude, hz);
                     self.after(Tick::Glass, 500);
@@ -1256,6 +1264,14 @@ impl App {
                 if st.icons.borrow().len() > 500 {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
                 }
+                let p = if k.starts_with("tray-owner:") {
+                    if !st.tray.iter().any(|t| t.image.is_none() && t.fallback_key() == k) {
+                        return;
+                    }
+                    p.map(|p| os::image::adapt_tray_contrast(&p, st.pal.dark))
+                } else {
+                    p
+                };
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
             }
@@ -1442,7 +1458,7 @@ impl App {
                 if !Overlay::liquid(st).is_some_and(|l| l.intensity > 0.0) {
                     self.raw_walls.clear();
                 } else if st.cfg.look.glass != Glass::Live && !raw.is_empty() {
-                    self.raw_walls = raw.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
+                    self.raw_walls = raw.into_iter().map(|(id, p)| ((id, false), Bitmap::new(p.w, p.h, p.bgra))).collect();
                 }
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
                 let glass = !self.walls.is_empty() || !self.raw_walls.is_empty();
@@ -1458,18 +1474,19 @@ impl App {
                     jobs::glass_frame_done();
                     return;
                 }
-                for (region @ (id, _, y, w, h), p) in frames {
-                    let Some(s) = self.screens.iter_mut().find(|s| s.capture_region == Some(region)) else { continue };
+                for (region @ (id, x, y, w, h), p) in frames {
+                    let Some(s) = self.screens.iter_mut().find(|s| s.capture_regions.contains(&Some(region))) else { continue };
                     if (p.w, p.h) != (w as u32, h as u32) {
                         continue;
                     }
-                    let top = y - s.m.y;
-                    if self.raw_walls.get(&id).is_some_and(|old| old.same_capture(id, top, p.w, p.h, &p.bgra)) {
+                    let origin = (x - s.m.x, y - s.m.y);
+                    if let Some(old) = self.raw_walls.get(&id).filter(|old| old.same_capture(id, origin, p.w, p.h, &p.bgra)) {
+                        s.update_glass(old, id.1);
                         jobs::recycle_glass_buf(p.bgra);
                         continue;
                     }
-                    let bmp = Bitmap::captured(id, top, p.w, p.h, p.bgra);
-                    s.update_glass(&bmp);
+                    let bmp = Bitmap::captured(id, origin, p.w, p.h, p.bgra);
+                    s.update_glass(&bmp, id.1);
                     if let Some(old) = self.raw_walls.insert(id, bmp) {
                         if let Ok(old) = std::rc::Rc::try_unwrap(old) {
                             jobs::recycle_glass_buf(old.bgra);
@@ -1593,7 +1610,7 @@ impl App {
         let liquid = self.effective_material() == smooth_core::config::Material::Glass;
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
-            let raw = self.raw_walls.get(&s.m.id).filter(|_| liquid && !solid);
+            let raw = self.raw_walls.get(&(s.m.id, false)).filter(|_| liquid && !solid);
             let _ = s.restyle(&self.st, self.motion, solid, wall, raw);
         }
         self.dirty = topic::ALL;
@@ -2371,6 +2388,13 @@ impl App {
     fn rebuild_tray_bitmaps(&self, previous: &[tray::Icon]) {
         let dark = self.st.pal.dark;
         let mut icons = self.st.icons.borrow_mut();
+        let needed: Vec<_> = self.st.tray.iter().filter(|t| t.available() && t.image.is_none()).map(tray::Icon::fallback_key).collect();
+        icons.retain(|k, _| !k.starts_with("tray-owner:") || (!previous.is_empty() && needed.contains(k)));
+        for k in needed {
+            if !icons.contains_key(&k) {
+                self.st.wanted.borrow_mut().insert(k);
+            }
+        }
         icons.retain(|k, _| k.strip_prefix("tray:").is_none_or(|s| s.parse::<usize>().is_ok_and(|i| i < self.st.tray.len())));
         for (i, t) in self.st.tray.iter().enumerate() {
             let key = format!("tray:{i}");
@@ -2754,7 +2778,13 @@ impl App {
         keys::stop();
         win::tray_icon(self.host, false);
         tray::stop();
+        jobs::stop_glass();
         self.screens.clear();
+        self.raw_walls.clear();
+        self.walls.clear();
+        smooth_compose::liquid_gpu::LiquidGpu::shutdown();
+        self.gfx.trim();
+        win::destroy(self.host);
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
         }
@@ -2788,12 +2818,38 @@ fn taken(covered: &[isize], screen: isize) -> bool {
 pub fn start(run: Run) -> Result<()> {
     unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
     // Animations need it for as long as the thread runs.
-    let _queue =
+    let queue =
         unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
     // For dragging things onto the bar.
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
-    App::new(run)?.main_loop();
-    Ok(())
+    let result = App::new(run).map(|mut app| {
+        let compositor = app.gfx.compositor.clone();
+        app.main_loop();
+        drop(app);
+        let _ = compositor.Close();
+    });
+    // A current-thread dispatcher owns deferred composition cleanup. It needs
+    // its message pump until ShutdownQueueAsync completes, even after WM_QUIT.
+    if let Ok(action) = queue.ShutdownQueueAsync() {
+        let start = Instant::now();
+        unsafe {
+            let mut msg = MSG::default();
+            while action.Status().is_ok_and(|s| s.0 == 0) && start.elapsed() < Duration::from_secs(3) {
+                if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                } else {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+    }
+    drop(queue);
+    unsafe {
+        windows::Win32::System::Ole::OleUninitialize();
+        RoUninitialize();
+    }
+    result
 }
 
 fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BANDS]) -> Option<[f32; os::audio::BANDS]> {

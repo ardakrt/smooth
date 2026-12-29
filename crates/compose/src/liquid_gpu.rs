@@ -296,6 +296,10 @@ struct ScreenTex {
     last_frost_q: i32,
 }
 
+thread_local! {
+    static INSTANCE: RefCell<Option<Option<Rc<RefCell<LiquidGpu>>>>> = const { RefCell::new(None) };
+}
+
 pub struct LiquidGpu {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -306,7 +310,7 @@ pub struct LiquidGpu {
     sampler: ID3D11SamplerState,
     blur_cb: ID3D11Buffer,
     glass_cb: ID3D11Buffer,
-    screens: HashMap<Option<isize>, ScreenTex>,
+    screens: HashMap<Option<(isize, bool)>, ScreenTex>,
 }
 
 fn compile(src: &str, target: &str) -> Result<Vec<u8>> {
@@ -425,9 +429,6 @@ impl LiquidGpu {
     }
 
     pub fn shared() -> Option<Rc<RefCell<Self>>> {
-        thread_local! {
-            static INSTANCE: RefCell<Option<Option<Rc<RefCell<LiquidGpu>>>>> = const { RefCell::new(None) };
-        }
         INSTANCE.with(|cell| {
             let mut slot = cell.borrow_mut();
             if slot.is_none() {
@@ -437,17 +438,42 @@ impl LiquidGpu {
         })
     }
 
-    /// Releases cached GPU screen/blur textures and asks the DXGI driver to trim unused VRAM/RAM.
+    // Looking up an idle device must not create a new Direct3D context.
     pub fn trim_shared() {
-        if let Some(gpu) = Self::shared() {
-            let mut g = gpu.borrow_mut();
-            g.screens.clear();
-            unsafe {
-                if let Ok(dxgi) = g.device.cast::<IDXGIDevice3>() {
-                    dxgi.Trim();
+        INSTANCE.with(|cell| {
+            if let Some(Some(gpu)) = cell.borrow().as_ref() {
+                let mut g = gpu.borrow_mut();
+                g.screens.clear();
+                unsafe {
+                    g.ctx.ClearState();
+                    g.ctx.Flush();
+                    if let Ok(dxgi) = g.device.cast::<IDXGIDevice3>() {
+                        dxgi.Trim();
+                    }
                 }
             }
-        }
+        });
+    }
+
+    pub fn forget(key: (isize, bool)) {
+        INSTANCE.with(|cell| {
+            if let Some(Some(gpu)) = cell.borrow().as_ref() {
+                let mut g = gpu.borrow_mut();
+                if g.screens.remove(&Some(key)).is_some() {
+                    unsafe {
+                        g.ctx.Flush();
+                    }
+                }
+            }
+        });
+    }
+
+    /// Run before the dispatcher and the COM apartment shut down, not in TLS teardown.
+    pub fn shutdown() {
+        Self::trim_shared();
+        INSTANCE.with(|cell| {
+            cell.borrow_mut().take();
+        });
     }
 
     fn ensure_screen(&mut self, wall: &Rc<Bitmap>, frost_val: f32, scale: f32) -> Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
